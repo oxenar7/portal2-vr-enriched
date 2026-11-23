@@ -9,6 +9,7 @@
 #include "optional_hooks.h"
 #include "compatibility_hook_policy.h"
 #include "instructor_hints.h"
+#include "shadow_depth_reuse.h"
 
 class Game;
 class VR;
@@ -94,6 +95,8 @@ typedef int(__thiscall *tLookupViewmodelAttachment)(void *, const char *);
 typedef void *(__thiscall *tGetViewmodelOwner)(void *);
 typedef const Vector &(__thiscall *tGetViewmodelAbsOrigin)(void *);
 typedef const QAngle &(__thiscall *tGetViewmodelAbsAngles)(void *);
+typedef void(__thiscall *tComputeShadowDepthTextures)(void *, const CViewSetup &);
+typedef void(__thiscall *tUnlockAllShadowDepthTextures)(void *);
 typedef float(__thiscall *tProcessUsercmds)(void *thisptr, edict_t *player, void *buf, int numcmds, int totalcmds, int dropped_packets, bool ignore, bool paused);
 typedef int(__cdecl *tReadUsercmd)(void *buf, CUserCmd *move, CUserCmd *from);
 typedef int(__cdecl *tWriteUsercmd)(void *buf, CUserCmd *to, CUserCmd *from);
@@ -179,6 +182,16 @@ public:
     static inline tGetViewmodelOwner GetViewmodelOwner = nullptr;
     static inline tGetViewmodelAbsOrigin GetViewmodelAbsOrigin = nullptr;
     static inline tGetViewmodelAbsAngles GetViewmodelAbsAngles = nullptr;
+    // Shadow maps once per stereo frame (shadow_depth_reuse.h).
+    bool m_ShadowReuseReady = false;
+    static inline Hook<tComputeShadowDepthTextures> hkComputeShadowDepthTextures;
+    static inline Hook<tUnlockAllShadowDepthTextures> hkUnlockAllShadowDepthTextures;
+    static inline ShadowDepthReuse::Pair m_ShadowPair;
+    static inline ShadowDepthReuse::View m_ShadowFirstView{};
+    static inline void *m_ShadowManager = nullptr;  // CClientShadowMgr of the last compute
+    static inline double m_ShadowMs = 0.0;          // compute time in this stereo frame
+    static inline unsigned m_ShadowReusedFrames = 0;
+    static inline unsigned m_ShadowSplitFrames = 0; // eyes too far apart (a portal between them)
 	static inline Hook<tProcessUsercmds> hkProcessUsercmds;
 	static inline Hook<tReadUsercmd> hkReadUsercmd;
 	static inline Hook<tWriteUsercmd> hkWriteUsercmd;
@@ -255,6 +268,9 @@ public:
 	int initSourceHooks();
     void InitViewmodelAlignment();
     void InitMuzzleSampling();
+    void InitShadowDepthReuse();
+    static void BeginShadowPair();
+    static void FinishShadowPair();
     static bool CanAlignViewmodel();
 
 	// Detour functions
@@ -266,6 +282,8 @@ public:
     static void __cdecl dFormatViewModelAttachment(void *, Vector &, bool);
     static float __fastcall dViewmodelScreenAspect(void *, void *, int, int);
     static void __fastcall dViewmodelFormatAttachment(void *, void *, int, matrix3x4_t &);
+    static void __fastcall dComputeShadowDepthTextures(void *, void *, const CViewSetup &);
+    static void __fastcall dUnlockAllShadowDepthTextures(void *, void *);
 	static float __fastcall dProcessUsercmds(void *ecx, void *edx, edict_t *player, void *buf, int numcmds, int totalcmds, int dropped_packets, bool ignore, bool paused);
 	static int dReadUsercmd(bf_read *buf, CUserCmd *move, CUserCmd *from);
 	static int dWriteUsercmd(bf_write *buf, CUserCmd *to, CUserCmd *from);

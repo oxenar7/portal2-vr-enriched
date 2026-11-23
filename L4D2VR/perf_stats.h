@@ -31,6 +31,7 @@ enum class Metric : std::size_t
     GpuApp,       // compositor timing: application GPU time of the frame
     GpuTotal,     // compositor timing: application plus compositor GPU time
     CompositorIdle, // compositor timing: time the application left unused
+    ShadowDepth,  // shadow maps of projected-texture lights rendered in one stereo frame
     Count
 };
 
@@ -40,7 +41,7 @@ inline const char *MetricName(Metric metric)
 {
     static constexpr std::array<const char *, kMetricCount> names{
         "frame", "main", "pair", "left", "right", "window", "present", "drain",
-        "submit", "poses", "gpu", "gpuTotal", "idle"};
+        "submit", "poses", "gpu", "gpuTotal", "idle", "shadow"};
     return names[static_cast<std::size_t>(metric)];
 }
 

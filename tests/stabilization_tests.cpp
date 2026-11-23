@@ -35,6 +35,7 @@
 #include "../L4D2VR/gun_models.h"
 #include "../L4D2VR/portal_diagnostics.h"
 #include "../L4D2VR/material_abi.h"
+#include "../L4D2VR/shadow_depth_reuse.h"
 #include <array>
 #include <cmath>
 #include <cstdlib>
@@ -490,6 +491,144 @@ struct FakeDatamap
     std::vector<PortalDiagnostics::Section> Sections() const { return {{bytes.data(), bytes.size(), kAddress}}; }
 };
 
+// Plays one stereo frame against ShadowDepthReuse::Pair the way the hooks do, counting the
+// shadow manager's pushes (each original compute) and pops (each original unlock).
+struct ShadowFrame {
+    ShadowDepthReuse::Pair &pair;
+    int pushes = 0, pops = 0, computes = 0, widened = 0;
+    void Compute(int eye, bool wanted, bool same)
+    {
+        const auto action = pair.Compute(eye, wanted, same);
+        if (ShadowDepthReuse::NeedsClose(action)) ++pops;
+        if (action == ShadowDepthReuse::ComputeAction::Skip) return;
+        ++pushes;
+        ++computes;
+        if (action == ShadowDepthReuse::ComputeAction::Widened ||
+            action == ShadowDepthReuse::ComputeAction::CloseThenWidened) ++widened;
+    }
+    void Unlock(int eye)
+    {
+        if (pair.Unlock(eye) == ShadowDepthReuse::UnlockAction::Original) ++pops;
+    }
+    void Finish()
+    {
+        if (pair.Finish()) ++pops;
+    }
+};
+
+static void TestShadowDepthReuse()
+{
+    using namespace ShadowDepthReuse;
+    {
+        Pair pair;
+        ShadowFrame frame{pair};
+        frame.Compute(1, true, false);
+        expect(pair.Unlock(1) == UnlockAction::Hold, true, "the left eye's unlock waits for the right eye");
+        frame.Compute(2, true, true);
+        frame.Unlock(2);
+        frame.Finish();
+        expectInt(frame.computes, 1, "reuse renders the shadow maps once per stereo frame");
+        expectInt(frame.widened, 1, "the left eye culls with the widened view");
+        expectInt(frame.pushes, frame.pops, "reuse keeps the flashlight state push and pop balanced");
+        expect(pair.Open(), false, "the pair is closed after the right eye");
+    }
+    {
+        Pair pair;
+        ShadowFrame frame{pair};
+        frame.Compute(1, false, false);
+        frame.Unlock(1);
+        frame.Compute(2, false, true);
+        frame.Unlock(2);
+        frame.Finish();
+        expectInt(frame.computes, 2, "reuse off renders the maps for each eye");
+        expectInt(frame.widened, 0, "reuse off leaves the left eye's view alone");
+        expectInt(frame.pushes, frame.pops, "reuse off stays balanced");
+    }
+    {
+        Pair pair;
+        ShadowFrame frame{pair};
+        frame.Compute(1, true, false);
+        frame.Unlock(1);
+        frame.Compute(2, true, false); // a portal between the eyes
+        frame.Unlock(2);
+        frame.Finish();
+        expectInt(frame.computes, 2, "eyes on two sides of a portal render their own maps");
+        expectInt(frame.pushes, frame.pops, "a split frame releases the left eye's maps first");
+    }
+    {
+        Pair pair;
+        ShadowFrame frame{pair};
+        frame.Compute(1, true, false);
+        frame.Unlock(1);
+        frame.Finish(); // the right eye never reached its scene
+        expectInt(frame.pushes, frame.pops, "a missing right eye still pops the left eye's push");
+        frame.Compute(0, true, true); // binocular zoom view after the pair
+        frame.Unlock(0);
+        expectInt(frame.computes, 2, "other views render their own maps");
+        expectInt(frame.pushes, frame.pops, "other views stay balanced");
+    }
+    {
+        Pair pair;
+        ShadowFrame frame{pair};
+        frame.Compute(1, true, false);
+        frame.Unlock(1);
+        frame.Compute(2, false, true); // the A/B side flipped between the eyes
+        frame.Unlock(2);
+        frame.Finish();
+        expectInt(frame.computes, 1, "the right eye follows the pair the left eye opened");
+        expectInt(frame.pushes, frame.pops, "an A/B flip between the eyes stays balanced");
+    }
+    {
+        Pair pair;
+        ShadowFrame frame{pair};
+        frame.Compute(1, true, false);
+        frame.Compute(1, true, false); // a second main view inside the left eye
+        frame.Unlock(1);
+        frame.Compute(2, true, true);
+        frame.Unlock(2);
+        frame.Finish();
+        expectInt(frame.pushes, frame.pops, "a repeated left-eye compute closes the first one");
+        expectInt(frame.computes, 2, "the repeated left-eye compute still renders");
+    }
+    {
+        Pair pair;
+        ShadowFrame frame{pair};
+        for (int i = 0; i < 3; ++i) {
+            frame.Compute(1, true, false);
+            frame.Unlock(1);
+            frame.Compute(2, true, true);
+            frame.Unlock(2);
+            frame.Finish();
+        }
+        expectInt(frame.computes, 3, "consecutive frames render once each");
+        expectInt(frame.pushes, frame.pops, "consecutive frames stay balanced");
+    }
+    expectNear(CullPullback(2.0f, 90.0f, 1.0f), 2.0f, "a 90 degree view moves back by the side offset");
+    expectNear(CullPullback(2.0f, 90.0f, 2.0f), 4.0f, "a wide aspect uses the narrower vertical angle");
+    expectNear(CullPullback(2.0f, 90.0f, 0.5f), 2.0f, "a tall aspect keeps the horizontal angle");
+    expectNear(MaxSecondEyeDistance(2.72f), 4.08f, "the right eye may sit 1.5 eye separations away");
+    expectNear(MaxSecondEyeDistance(0.0f), kMinSeparation, "a zero IPD still allows a small distance");
+    const View left{{0, 0, 64}, {10, 179.9f, 0}};
+    expect(SameViewpoint(left, View{{2.7f, 0, 64}, {10, -179.9f, 0}}, 4.0f), true,
+           "yaw wraps at 180 degrees");
+    expect(SameViewpoint(left, View{{5.0f, 0, 64}, {10, 179.9f, 0}}, 4.0f), false,
+           "an eye beyond the distance is another viewpoint");
+    expect(SameViewpoint(left, View{{0, 0, 64}, {10, 90.0f, 0}}, 4.0f), false,
+           "an eye turned through a portal is another viewpoint");
+    float forward[3];
+    Forward(View{{0, 0, 0}, {90, 0, 0}}.angles, forward);
+    expectNear(forward[2], -1.0f, "pitch 90 looks down");
+    Forward(View{{0, 0, 0}, {0, 90, 0}}.angles, forward);
+    expectNear(forward[1], 1.0f, "yaw 90 looks along +y");
+
+    expect(ConfigSnapshot{}.shadowMapReuse == Mode::Off, true, "shadow map reuse is off without a config entry");
+    std::istringstream reuseConfig("ShadowMapReuse=AB # test\n");
+    expect(ParseConfig(reuseConfig, ConfigSnapshot{}).value.shadowMapReuse == Mode::AB, true,
+           "ShadowMapReuse=AB starts the A/B test");
+    std::istringstream badReuse("ShadowMapReuse=Maybe\n");
+    expect(ParseConfig(badReuse, ConfigSnapshot{}).errors.empty(), false, "an unknown ShadowMapReuse is an error");
+}
+
 static void TestPortalDiagnostics()
 {
     using namespace PortalDiagnostics;
@@ -592,6 +731,7 @@ int main()
 {
     TestVrOptions();
     TestPortalDiagnostics();
+    TestShadowDepthReuse();
     TestPerfStats();
     MuzzleOrigin::Sample muzzle;
     expect(muzzle.Origin({200,50,60}, {0,90,0}, 1, 2, 1.0).has_value(), false,

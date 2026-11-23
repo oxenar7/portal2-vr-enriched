@@ -3,6 +3,7 @@
 #include "tracking_space.h"
 #include "roomscale_motion.h"
 #include "portal_orientation.h"
+#include "shadow_depth_reuse.h"
 
 #include <array>
 #include <cmath>
@@ -23,6 +24,9 @@ struct ConfigSnapshot {
     int perfAbSeconds = 0;
     std::string perfAbCommandA;
     std::string perfAbCommandB;
+    // Shadow maps of projected-texture lights once per stereo frame; AB alternates Off and On
+    // every PerfAbSeconds (30 when that is 0) and marks the perf log windows ab=0/1.
+    ShadowDepthReuse::Mode shadowMapReuse = ShadowDepthReuse::Mode::Off;
     TrackingSpace::TrackingMode trackingMode = TrackingSpace::TrackingMode::Seated;
     TrackingSpace::MovementDirection movementDirection = TrackingSpace::MovementDirection::Hmd;
     RoomscaleMotion::Mode roomscaleMode = RoomscaleMotion::Mode::Off;
@@ -234,6 +238,17 @@ inline ConfigParseResult ParseConfig(std::istream &stream, const ConfigSnapshot 
             result.value.roomscaleMode = RoomscaleMotion::Mode::ActiveExperimental;
         else
             result.errors.push_back("RoomscaleMode is invalid; expected Off, Observe or ActiveExperimental");
+    }
+    const auto shadowMapReuse = entries.find("ShadowMapReuse");
+    if (shadowMapReuse != entries.end()) {
+        if (shadowMapReuse->second == "Off")
+            result.value.shadowMapReuse = ShadowDepthReuse::Mode::Off;
+        else if (shadowMapReuse->second == "On")
+            result.value.shadowMapReuse = ShadowDepthReuse::Mode::On;
+        else if (shadowMapReuse->second == "AB")
+            result.value.shadowMapReuse = ShadowDepthReuse::Mode::AB;
+        else
+            result.errors.push_back("ShadowMapReuse is invalid; expected Off, On or AB");
     }
     const auto portalMode = entries.find("PortalOrientationMode");
     if (portalMode != entries.end()) {

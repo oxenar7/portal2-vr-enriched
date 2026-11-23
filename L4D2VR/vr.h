@@ -430,6 +430,8 @@ public:
 	bool m_PerfWasInGame = false;
 	float m_PerfDisplayHz = 0.0f;
 	std::uint32_t m_PerfFastFrames = 0;
+	std::uint32_t m_PerfShadowReused = 0; // stereo frames whose right eye used the left eye's shadow maps
+	std::uint32_t m_PerfShadowSplit = 0;  // frames that could not (eyes on two sides of a portal)
 	PerfStats::CompilerActivity m_PerfCompiler;
 	bool m_PerfFrameCompilerBusy = false;
 	std::uint32_t m_PerfLongBusyFrames = 0;
@@ -456,6 +458,9 @@ public:
 	bool PerfReadCompositorCounts(PerfStats::CompositorCounts &counts);
 	void PerfFlush(std::chrono::steady_clock::time_point now);
 	void PerfAdvanceAb();
+	int PerfAbPeriodSeconds() const;
+	bool ShadowReuseWanted() const;
+	void PerfNoteShadowReuse(bool reused);
 	void CheckAddressSpace();
 	void PerfReset();
 

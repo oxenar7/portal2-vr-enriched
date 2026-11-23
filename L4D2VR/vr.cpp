@@ -571,6 +571,7 @@ void VR::PerfReset()
     m_PerfWorstFrame = {};
     m_PerfFrames = m_PerfStereoFrames = m_PerfInGameFrames = m_PerfMenuFrames = m_PerfLevelLoads = 0;
     m_PerfLongFrames = m_PerfFastFrames = m_PerfLongBusyFrames = 0;
+    m_PerfShadowReused = m_PerfShadowSplit = 0;
     m_PerfHaveCounts = false;
     m_PerfCompiler.Clear();
     m_PerfFrameCompilerBusy = false;
@@ -712,8 +713,10 @@ void VR::PerfFlush(std::chrono::steady_clock::time_point now)
     memory.dwLength = sizeof(memory);
     const std::string addressSpace = GlobalMemoryStatusEx(&memory)
         ? PerfStats::FormatAddressSpace(memory.ullTotalVirtual, memory.ullAvailVirtual) : std::string();
-    const std::string abSide = m_Config.perfAbSeconds > 0 ? (m_PerfAb.SideB() ? " ab=1" : " ab=0") : "";
-    Logger::WriteSibling("portal2vr_perf.log", header + abSide + m_PerfCompiler.Format(m_PerfLongBusyFrames) +
+    const std::string abSide = PerfAbPeriodSeconds() > 0 ? (m_PerfAb.SideB() ? " ab=1" : " ab=0") : "";
+    const std::string shadowReuse = m_Config.shadowMapReuse != ShadowDepthReuse::Mode::Off ?
+        " shadowReuse=" + std::to_string(m_PerfShadowReused) + "/" + std::to_string(m_PerfShadowSplit) : "";
+    Logger::WriteSibling("portal2vr_perf.log", header + abSide + shadowReuse + m_PerfCompiler.Format(m_PerfLongBusyFrames) +
                                                    addressSpace + PerfStats::FormatMetrics(m_PerfWindow) +
                                                    PerfStats::FormatBreakdown(m_PerfWorstFrame));
 
@@ -722,6 +725,7 @@ void VR::PerfFlush(std::chrono::steady_clock::time_point now)
     m_PerfWorstFrame = {};
     m_PerfFrames = m_PerfStereoFrames = m_PerfInGameFrames = m_PerfMenuFrames = m_PerfLevelLoads = 0;
     m_PerfLongFrames = m_PerfFastFrames = m_PerfLongBusyFrames = 0;
+    m_PerfShadowReused = m_PerfShadowSplit = 0;
     m_PerfCompiler.StartWindow();
     m_PerfCountsStart = countsNow;
     m_PerfHaveCounts = haveCounts;
@@ -742,13 +746,37 @@ void VR::CheckAddressSpace()
         "lower AntiAliasing or remove add-on texture packs if that happens");
 }
 
+int VR::PerfAbPeriodSeconds() const
+{
+    if (m_Config.perfAbSeconds > 0) return m_Config.perfAbSeconds;
+    return m_Config.shadowMapReuse == ShadowDepthReuse::Mode::AB ? 30 : 0;
+}
+
 void VR::PerfAdvanceAb()
 {
-    if (m_Config.perfAbSeconds <= 0) return;
-    const int windowsPerSide = (std::max)(1, m_Config.perfAbSeconds / m_Config.perfLogIntervalSeconds);
+    const int seconds = PerfAbPeriodSeconds();
+    if (seconds <= 0) return;
+    const int windowsPerSide = (std::max)(1, seconds / m_Config.perfLogIntervalSeconds);
     if (!m_PerfAb.Next(windowsPerSide)) return;
+    if (m_Config.perfAbSeconds <= 0) return; // only the shadow map A/B: no commands to send
     const std::string &commands = m_PerfAb.SideB() ? m_Config.perfAbCommandB : m_Config.perfAbCommandA;
     if (!commands.empty()) m_Game->ClientCmd_Unrestricted(commands.c_str());
+}
+
+bool VR::ShadowReuseWanted() const
+{
+    switch (m_Config.shadowMapReuse) {
+    case ShadowDepthReuse::Mode::On: return true;
+    case ShadowDepthReuse::Mode::AB: return m_PerfAb.SideB();
+    default: return false;
+    }
+}
+
+void VR::PerfNoteShadowReuse(bool reused)
+{
+    if (!m_Config.perfLog) return;
+    if (reused) ++m_PerfShadowReused;
+    else ++m_PerfShadowSplit;
 }
 
 void VR::SubmitFrameTiming()

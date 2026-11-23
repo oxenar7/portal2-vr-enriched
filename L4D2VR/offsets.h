@@ -89,6 +89,10 @@ public:
     Offset GetViewmodelOwner = { "client.dll", 0x51720, "8B 89 D0 0D 00 00 83 F9 FF 74 1E 8B 15 ? ? ? ? 8B C1 25 FF FF 00 00 03 C0" };
     Offset GetViewmodelAbsOrigin = { "client.dll", 0x741D0, "56 8B F1 E8 ? ? ? ? 8D 86 9C 00 00 00 5E C3" };
     Offset GetViewmodelAbsAngles = { "client.dll", 0x741E0, "56 8B F1 E8 ? ? ? ? 8D 86 C0 00 00 00 5E C3" };
+    // CClientShadowMgr::ComputeShadowDepthTextures and ::UnlockAllShadowDepthTextures (IClientShadowMgr
+    // slots 45 and 30), the same code in all five games apart from the globals; see shadow_depth_reuse.h.
+    Offset ComputeShadowDepthTextures = { "client.dll", 0xF1C60, "55 8B EC 81 EC 78 09 00 00 A1 ? ? ? ? 83 78 30 00 53 56 8B F1 57 89 75 FC 75 6A 8B 55 08 8D 8D 88 FE FF FF 51 6A 10 52 8B CE E8" };
+    Offset UnlockAllShadowDepthTextures = { "client.dll", 0xEF160, "33 C0 39 81 6C 01 00 00 7E 19 8D 9B 00 00 00 00 8B 91 74 01 00 00 C6 04 10 00 40 3B 81 6C 01 00 00 7C ED 8B 0D ? ? ? ? 8B 01 8B 50 68 68 FF FF 00 00 FF D2 8B 0D ? ? ? ? 8B 01 8B 50 70 FF E2" };
     Offset CreateMove =                  { "client.dll", 0x27A440, "55 8B EC A1 ? ? ? ? 83 EC 0C 83 78 30 00 56 8B 75 0C 57 8B F9 74 43" };
 
     Offset WriteUsercmd =                { "client.dll", 0x1C2060, "55 8B EC A1 ? ? ? ? 83 78 30 00 53 8B 5D 0C 56 57" };

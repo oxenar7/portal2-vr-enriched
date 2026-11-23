@@ -674,6 +674,7 @@ void Hooks::Initialize()
     }
     InitViewmodelAlignment();
     InitMuzzleSampling();
+    InitShadowDepthReuse();
 	if (m_OptionalRollbackFailed) {
 		Logger::Write("Optional hook rollback failed; runtime publication stopped");
 		return;
@@ -796,6 +797,105 @@ void __fastcall Hooks::dViewmodelFormatAttachment(void *ecx, void *, int index, 
         return;
     m_VR->CaptureViewmodelMuzzle({matrix[0][3], matrix[1][3], matrix[2][3]},
                                 GetViewmodelAbsOrigin(ecx), GetViewmodelAbsAngles(ecx));
+}
+
+void Hooks::InitShadowDepthReuse()
+{
+    const auto *offsets = m_Game->m_Offsets;
+    const auto compute = offsets->ComputeShadowDepthTextures.address;
+    const auto unlock = offsets->UnlockAllShadowDepthTextures.address;
+    Logger::Write(std::string("ComputeShadowDepthTextures ........ ") + (compute ? "OK" : "MISSING") +
+        " [optional shadow map reuse]");
+    Logger::Write(std::string("UnlockAllShadowDepthTextures ........ ") + (unlock ? "OK" : "MISSING") +
+        " [optional shadow map reuse]");
+    if (compute && unlock &&
+        !hkComputeShadowDepthTextures.createHook(reinterpret_cast<LPVOID>(compute), &dComputeShadowDepthTextures) &&
+        !hkUnlockAllShadowDepthTextures.createHook(reinterpret_cast<LPVOID>(unlock), &dUnlockAllShadowDepthTextures)) {
+        const bool computeEnabled = !hkComputeShadowDepthTextures.enableHook();
+        m_ShadowReuseReady = computeEnabled && !hkUnlockAllShadowDepthTextures.enableHook();
+        if (!m_ShadowReuseReady && computeEnabled && hkComputeShadowDepthTextures.disableHook())
+            m_OptionalRollbackFailed = true;
+    }
+    const auto mode = m_VR->m_Config.shadowMapReuse;
+    Logger::Write(!m_ShadowReuseReady ?
+        "Shadow map reuse unavailable; each eye renders its own shadow maps" :
+        mode == ShadowDepthReuse::Mode::On ? "Shadow maps: rendered once per stereo frame for both eyes" :
+        mode == ShadowDepthReuse::Mode::AB ? "Shadow maps: A/B test, per eye in ab=0 windows, once per frame in ab=1" :
+        "Shadow maps: rendered per eye (ShadowMapReuse=Off)");
+}
+
+void Hooks::BeginShadowPair()
+{
+    m_ShadowMs = 0.0;
+}
+
+void Hooks::FinishShadowPair()
+{
+    // The right eye never reached compute or unlock: pop the left eye's push now.
+    if (m_ShadowPair.Finish() && m_ShadowManager)
+        hkUnlockAllShadowDepthTextures.fOriginal(m_ShadowManager);
+    if (m_Game->m_Hooks->m_ShadowReuseReady)
+        m_VR->PerfRecord(PerfStats::Metric::ShadowDepth, m_ShadowMs);
+}
+
+void __fastcall Hooks::dComputeShadowDepthTextures(void *ecx, void *, const CViewSetup &view)
+{
+    if (!RuntimePublished() || !m_VR) {
+        hkComputeShadowDepthTextures.fOriginal(ecx, view);
+        return;
+    }
+    using namespace ShadowDepthReuse;
+    const int eye = m_ActiveAimEye;
+    const View current{{view.origin.x, view.origin.y, view.origin.z}, {view.angles.x, view.angles.y, view.angles.z}};
+    const float maxDistance = MaxSecondEyeDistance(m_VR->m_Ipd * m_VR->m_IpdScale * m_VR->m_VRScale);
+    const bool sameViewpoint = eye == kSecondEye && SameViewpoint(m_ShadowFirstView, current, maxDistance);
+    const bool wasOpen = m_ShadowPair.Open();
+    const ComputeAction action = m_ShadowPair.Compute(eye, m_VR->ShadowReuseWanted(), sameViewpoint);
+    if (NeedsClose(action) && m_ShadowManager)
+        hkUnlockAllShadowDepthTextures.fOriginal(m_ShadowManager);
+    if (action == ComputeAction::Skip) {
+        m_VR->PerfNoteShadowReuse(true);
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            Logger::Write("Shadow maps: the right eye drew with the left eye's (left eye culled from " +
+                std::to_string(CullPullback(maxDistance, view.fov, view.m_flAspectRatio)) + " units back)");
+        }
+        return;
+    }
+    if (eye == kSecondEye && wasOpen) {
+        m_VR->PerfNoteShadowReuse(false);
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            Logger::Write("Shadow maps: the eyes looked from different places (a portal between them); "
+                "that frame rendered them per eye");
+        }
+    }
+    m_ShadowManager = ecx;
+    if (eye == kFirstEye)
+        m_ShadowFirstView = current;
+    const auto start = std::chrono::steady_clock::now();
+    if (action == ComputeAction::Widened || action == ComputeAction::CloseThenWidened) {
+        CViewSetup cull = view;
+        float forward[3];
+        Forward(current.angles, forward);
+        const float pullback = CullPullback(maxDistance, view.fov, view.m_flAspectRatio);
+        cull.origin.x -= forward[0] * pullback;
+        cull.origin.y -= forward[1] * pullback;
+        cull.origin.z -= forward[2] * pullback;
+        hkComputeShadowDepthTextures.fOriginal(ecx, cull);
+    } else {
+        hkComputeShadowDepthTextures.fOriginal(ecx, view);
+    }
+    m_ShadowMs += PerfStats::ElapsedMs(start);
+}
+
+void __fastcall Hooks::dUnlockAllShadowDepthTextures(void *ecx, void *)
+{
+    if (RuntimePublished() && m_ShadowPair.Unlock(m_ActiveAimEye) == ShadowDepthReuse::UnlockAction::Hold)
+        return; // the right eye still draws with these maps; its unlock releases them
+    hkUnlockAllShadowDepthTextures.fOriginal(ecx);
 }
 
 void __fastcall Hooks::dDrawViewModels(void *ecx, void *, const CViewSetup &view, bool draw)
@@ -1130,6 +1230,7 @@ void __fastcall Hooks::dRenderView(void *ecx, void *edx, CViewSetup &setup, CVie
 	m_ActiveAimEyeView = &leftEyeView;
 	m_ActiveAimEye = 1;
 	m_ActiveReticleScale = reticleScale;
+	BeginShadowPair();
 	auto eyeStart = std::chrono::steady_clock::now();
 	hkRenderView.fOriginal(ecx, leftEyeView, hudViewSetup, nClearFlags, eyeDraw);
 	m_VR->PerfRecord(PerfStats::Metric::RenderLeft, PerfStats::ElapsedMs(eyeStart));
@@ -1155,6 +1256,7 @@ void __fastcall Hooks::dRenderView(void *ecx, void *edx, CViewSetup &setup, CVie
 	eyeStart = std::chrono::steady_clock::now();
 	hkRenderView.fOriginal(ecx, rightEyeView, hudViewSetup, nClearFlags, eyeDraw);
 	m_VR->PerfRecord(PerfStats::Metric::RenderRight, PerfStats::ElapsedMs(eyeStart));
+	FinishShadowPair();
 	m_ActiveAimEyeView = previousAimEyeView;
 	m_ActiveAimEye = previousAimEye;
 	m_ActiveReticleScale = previousReticleScale;

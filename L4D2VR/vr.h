@@ -27,6 +27,7 @@
 #include "vr_world_menu.h"
 #include "eye_mask.h"
 #include "gun_models.h"
+#include "gun_anchor.h"
 #include <cstdint>
 #include <filesystem>
 
@@ -435,6 +436,7 @@ public:
 	PerfStats::CompilerActivity m_PerfCompiler;
 	bool m_PerfFrameCompilerBusy = false;
 	std::uint32_t m_PerfLongBusyFrames = 0;
+	GunAnchor::Trail m_PerfGunTrail;
 	PerfStats::AbSchedule m_PerfAb;
 	PerfStats::AddressSpaceWatch m_AddressSpaceWatch;
 	// Explicit timing: SteamVR's GPU clock for a frame starts at this call,
@@ -446,6 +448,8 @@ public:
 	void SubmitFrameTiming();
 	void PerfRecord(PerfStats::Metric metric, double milliseconds);
 	void PerfNotePresent(double presentMs, double drainMs, bool fastSubmit);
+	// See gun_anchor.h; called by RenderView before it moves m_SetupOrigin to this frame's eye.
+	void PerfNoteGunAnchor(float oldTrail, float newTrail);
 	// DXVK's compiler counters, read by PresentEx while the perf log is on.
 	void PerfNoteCompiler(const PerfStats::CompilerCounts &counts);
 	// Surfaces this frame submits without a device drain (eyes, HUD, zoom), or
@@ -536,7 +540,11 @@ public:
 	QAngle GetRightControllerAbsAngle();
 	QAngle& GetRightControllerAbsAngleConst();
 	Vector GetRightControllerAbsPos();
+	Vector GetRightControllerAbsPos(const Vector &setupOrigin);
 	Vector GetRecommendedViewmodelAbsPos();
+	// From a given eye instead of m_SetupOrigin: CalcViewModelView runs before RenderView sets
+	// m_SetupOrigin for the frame (gun_anchor.h).
+	Vector GetRecommendedViewmodelAbsPos(const Vector &setupOrigin);
 	QAngle GetRecommendedViewmodelAbsAngle();
 	void UpdateHMDAngles();
 	void UpdateTracking();

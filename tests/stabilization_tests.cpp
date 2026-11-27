@@ -36,6 +36,7 @@
 #include "../L4D2VR/portal_diagnostics.h"
 #include "../L4D2VR/material_abi.h"
 #include "../L4D2VR/shadow_depth_reuse.h"
+#include "../L4D2VR/gun_anchor.h"
 #include <array>
 #include <cmath>
 #include <cstdlib>
@@ -727,8 +728,39 @@ static void TestPortalDiagnostics()
     expectInt(capped.Crossings(), 0, "a new level starts counting again");
 }
 
+static void TestGunAnchor()
+{
+    using GunAnchor::Trail;
+    Trail empty;
+    expect(empty.Format().empty(), true, "no gun trail line without samples");
+
+    // Walking at 175 units/s: 1.9 units a frame at 90 fps, 4.9 at 36 fps.
+    Trail walk;
+    walk.Add(1.9f, 0.0f);
+    walk.Add(4.9f, 0.0f);
+    walk.Add(0.0f, 0.0f); // standing still: not in the moving mean
+    expect(walk.Format() == " gunTrail=4.9/3.4/0.0", true, "old max, old mean while moving, new max");
+
+    Trail portal;
+    portal.Add(1800.0f, 0.0f); // a portal crossing is not trailing
+    expect(portal.Format().empty(), true, "teleports are not gun trail samples");
+    portal.Add(2.0f, 1800.0f);
+    expect(portal.Format() == " gunTrail=2.0/2.0/-", true, "a teleported new anchor is not counted");
+
+    Trail unposed;
+    unposed.Add(3.0f, -1.0f);
+    expect(unposed.Format() == " gunTrail=3.0/3.0/-", true, "no gun posed this window shows -");
+    unposed.Add(std::numeric_limits<float>::quiet_NaN(), 0.5f);
+    expect(unposed.Format() == " gunTrail=3.0/3.0/-", true, "a non-finite sample is dropped");
+    unposed.Clear();
+    expect(unposed.Format().empty(), true, "a new window starts empty");
+
+    expectNear(GunAnchor::Distance({0, 0, 0}, {3, 4, 0}), 5.0f, "distance between eyes");
+}
+
 int main()
 {
+    TestGunAnchor();
     TestVrOptions();
     TestPortalDiagnostics();
     TestShadowDepthReuse();

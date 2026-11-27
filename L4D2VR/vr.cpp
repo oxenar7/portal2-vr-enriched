@@ -572,6 +572,7 @@ void VR::PerfReset()
     m_PerfFrames = m_PerfStereoFrames = m_PerfInGameFrames = m_PerfMenuFrames = m_PerfLevelLoads = 0;
     m_PerfLongFrames = m_PerfFastFrames = m_PerfLongBusyFrames = 0;
     m_PerfShadowReused = m_PerfShadowSplit = 0;
+    m_PerfGunTrail.Clear();
     m_PerfHaveCounts = false;
     m_PerfCompiler.Clear();
     m_PerfFrameCompilerBusy = false;
@@ -584,6 +585,12 @@ void VR::PerfRecord(PerfStats::Metric metric, double milliseconds)
     // Parts of the current frame interval, for the worst-frame breakdown.
     if (metric == PerfStats::Metric::RenderStereo) m_PerfLastPairMs = milliseconds;
     else if (metric == PerfStats::Metric::Submit) m_PerfLastSubmitMs = milliseconds;
+}
+
+void VR::PerfNoteGunAnchor(float oldTrail, float newTrail)
+{
+    if (m_Config.perfLog)
+        m_PerfGunTrail.Add(oldTrail, newTrail);
 }
 
 void VR::PerfNotePresent(double presentMs, double drainMs, bool fastSubmit)
@@ -716,7 +723,8 @@ void VR::PerfFlush(std::chrono::steady_clock::time_point now)
     const std::string abSide = PerfAbPeriodSeconds() > 0 ? (m_PerfAb.SideB() ? " ab=1" : " ab=0") : "";
     const std::string shadowReuse = m_Config.shadowMapReuse != ShadowDepthReuse::Mode::Off ?
         " shadowReuse=" + std::to_string(m_PerfShadowReused) + "/" + std::to_string(m_PerfShadowSplit) : "";
-    Logger::WriteSibling("portal2vr_perf.log", header + abSide + shadowReuse + m_PerfCompiler.Format(m_PerfLongBusyFrames) +
+    Logger::WriteSibling("portal2vr_perf.log", header + abSide + shadowReuse + m_PerfGunTrail.Format() +
+                                                   m_PerfCompiler.Format(m_PerfLongBusyFrames) +
                                                    addressSpace + PerfStats::FormatMetrics(m_PerfWindow) +
                                                    PerfStats::FormatBreakdown(m_PerfWorstFrame));
 
@@ -726,6 +734,7 @@ void VR::PerfFlush(std::chrono::steady_clock::time_point now)
     m_PerfFrames = m_PerfStereoFrames = m_PerfInGameFrames = m_PerfMenuFrames = m_PerfLevelLoads = 0;
     m_PerfLongFrames = m_PerfFastFrames = m_PerfLongBusyFrames = 0;
     m_PerfShadowReused = m_PerfShadowSplit = 0;
+    m_PerfGunTrail.Clear();
     m_PerfCompiler.StartWindow();
     m_PerfCountsStart = countsNow;
     m_PerfHaveCounts = haveCounts;
@@ -2659,13 +2668,23 @@ QAngle& VR::GetRightControllerAbsAngleConst()
 
 Vector VR::GetRightControllerAbsPos()
 {
-    return TrackingSpace::ControllerWorldOrigin(m_SetupOrigin, m_RightControllerPosRel,
+    return GetRightControllerAbsPos(m_SetupOrigin);
+}
+
+Vector VR::GetRightControllerAbsPos(const Vector &setupOrigin)
+{
+    return TrackingSpace::ControllerWorldOrigin(setupOrigin, m_RightControllerPosRel,
         GetHmdViewOffset(), m_6DOF);
 }
 
 Vector VR::GetRecommendedViewmodelAbsPos()
 {
-    Vector viewmodelPos = GetRightControllerAbsPos();
+    return GetRecommendedViewmodelAbsPos(m_SetupOrigin);
+}
+
+Vector VR::GetRecommendedViewmodelAbsPos(const Vector &setupOrigin)
+{
+    Vector viewmodelPos = GetRightControllerAbsPos(setupOrigin);
     viewmodelPos -= m_ViewmodelForward * m_ViewmodelPosOffset.x;
     viewmodelPos -= m_ViewmodelRight * m_ViewmodelPosOffset.y;
     viewmodelPos -= m_ViewmodelUp * m_ViewmodelPosOffset.z;

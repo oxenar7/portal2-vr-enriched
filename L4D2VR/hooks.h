@@ -175,6 +175,10 @@ public:
     static inline tSetViewmodelLocalAngles SetViewmodelLocalAngles = nullptr;
     static inline thread_local float m_ViewmodelDrawAspect = 0.0f;
     static inline thread_local bool m_ControllerViewmodelUpdate = false;
+    // The eye the local player's gun was built from in this frame's CalcViewModelView, for the
+    // perf log's gunTrail (gun_anchor.h).
+    static inline Vector m_GunAnchorEye{};
+    static inline bool m_GunAnchorPosed = false;
     bool m_ViewmodelAlignmentReady = false;
     bool m_MuzzleSamplingReady = false;
     static inline Hook<tViewmodelFormatAttachment> hkViewmodelFormatAttachment;

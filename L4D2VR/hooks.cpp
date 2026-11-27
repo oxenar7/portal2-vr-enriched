@@ -1166,6 +1166,14 @@ void __fastcall Hooks::dRenderView(void *ecx, void *edx, CViewSetup &setup, CVie
 		}
 	}
 
+	{
+		const GunAnchor::Vec3 eye{position.x, position.y, position.z};
+		const Vector &last = m_VR->m_SetupOrigin;
+		const float newTrail = m_GunAnchorPosed ? GunAnchor::Distance(
+			{m_GunAnchorEye.x, m_GunAnchorEye.y, m_GunAnchorEye.z}, eye) : -1.0f;
+		m_VR->PerfNoteGunAnchor(GunAnchor::Distance({last.x, last.y, last.z}, eye), newTrail);
+		m_GunAnchorPosed = false;
+	}
 	m_VR->m_SetupOrigin = position;
 	m_VR->UpdatePhysicalCrouchCamera();
 	m_VR->UpdateRoomscaleRenderAnchor(position);
@@ -1373,16 +1381,22 @@ void __fastcall Hooks::dCalcViewModelView(void *ecx, void *edx, const Vector &ey
 
 	//std::cout << "dCalcViewModelView: (" << m_VR->m_IsVREnabled << ")\n";
 
+	const bool localPlayer = ecx == m_Game->GetClientEntity(m_Game->m_EngineClient->GetLocalPlayer());
 	if (m_VR->m_IsVREnabled && m_VR->m_TrackingOutputValid && m_VR->m_RightControllerPose.valid)
 	{
-		vecNewOrigin = m_VR->GetRecommendedViewmodelAbsPos();
+		// This frame's eye: m_SetupOrigin still holds the last frame's until RenderView, which
+		// left the gun behind the camera while moving (issue #9, gun_anchor.h).
+		vecNewOrigin = m_VR->GetRecommendedViewmodelAbsPos(eyePosition);
 		vecNewAngles = m_VR->GetRecommendedViewmodelAbsAngle();
+		if (localPlayer) {
+			m_GunAnchorEye = eyePosition;
+			m_GunAnchorPosed = true;
+		}
 	}
 
 
     const bool previousControllerUpdate = m_ControllerViewmodelUpdate;
-    m_ControllerViewmodelUpdate = CanAlignViewmodel() && ecx ==
-        m_Game->GetClientEntity(m_Game->m_EngineClient->GetLocalPlayer());
+    m_ControllerViewmodelUpdate = CanAlignViewmodel() && localPlayer;
     hkCalcViewModelView.fOriginal(ecx, vecNewOrigin, vecNewAngles);
     m_ControllerViewmodelUpdate = previousControllerUpdate;
 }

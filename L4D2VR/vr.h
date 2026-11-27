@@ -564,6 +564,9 @@ public:
 	bool RoomscaleEligible() const;
 	void ResetRoomscale(bool recenter = false, bool newCommandStream = false);
 	void UpdateRoomscaleRenderAnchor(const Vector &sourceAnchor);
+	// RenderView, after the anchor update: aim line and ring from this frame's eye, like the gun.
+	void UpdateRenderAim();
+	GunAnchor::AimSchedule m_AimSchedule;
 	std::optional<TrackingSpace::MoveAxes> GetRoomscaleCommand(int commandNumber, bool manualMovement);
 	Vector GetHmdViewOffset();
 	void UpdateAimFeedback(C_BasePlayer *localPlayer);

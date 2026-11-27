@@ -455,6 +455,7 @@ void VR::Update()
 {
     if (!m_IsInitialized || !m_Game->m_Initialized)
         return;
+    m_AimSchedule.OnPresent();
 
     const auto now = std::chrono::steady_clock::now();
     if (now >= m_NextConfigCheck) {
@@ -3103,8 +3104,22 @@ void VR::UpdateTracking()
     m_ViewmodelUp = VectorRotate(m_ViewmodelUp, m_ViewmodelForward, m_ViewmodelAngOffset.z);
 
     ApplyPortalRigToDerivedPose();
-    if (!RoomscaleEnabled() || !RoomscaleEligible())
+    // RenderView builds the line and ring from the eye the gun is drawn with (UpdateRenderAim);
+    // this end-of-frame build would be one frame behind the gun. Only frames RenderView did not
+    // draw in stereo get it here.
+    if ((!RoomscaleEnabled() || !RoomscaleEligible()) && !m_AimSchedule.BuiltAtRender())
         UpdateAimFeedback(localPlayer);
+}
+
+void VR::UpdateRenderAim()
+{
+    // With active roomscale UpdateRoomscaleRenderAnchor has just built them after its
+    // compensation.
+    if (!RoomscaleEnabled() || !RoomscaleEligible()) {
+        const int index = m_Game->m_EngineClient->GetLocalPlayer();
+        UpdateAimFeedback(index > 0 ? (C_BasePlayer*)m_Game->GetClientEntity(index) : nullptr);
+    }
+    m_AimSchedule.OnRender();
 }
 
 void VR::ResetMuzzleSample()

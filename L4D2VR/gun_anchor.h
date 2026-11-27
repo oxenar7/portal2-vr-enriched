@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <string>
 
@@ -80,6 +81,32 @@ private:
     float m_OldMax = 0.0f;
     float m_NewMax = 0.0f;
     double m_OldSum = 0.0;
+};
+
+// Where the aim line and ring are built each frame. They start at the gun's muzzle, so they must
+// use the same eye as the gun. RenderView builds them once it has moved m_SetupOrigin to this
+// frame's eye (roomscale did so already). UpdateTracking, at the end of the frame, built them
+// from that frame's eye for the next one: one frame behind the gun since the gun follows the eye
+// it is drawn with. It now builds them only for frames RenderView did not draw in stereo
+// (menus, lost tracking), so the line and ring are never missing.
+class AimSchedule {
+public:
+    // VR::Update, once per presented frame, before its UpdateTracking.
+    void OnPresent() { ++m_Frame; }
+    // RenderView built the line and ring for the frame it draws.
+    void OnRender()
+    {
+        m_Rendered = m_Frame;
+        m_HasRendered = true;
+    }
+    // For UpdateTracking: true when RenderView built them in the frame now ending, or will build
+    // them in the frame it is drawing (a portal crossing rebuilds the pose inside RenderView).
+    bool BuiltAtRender() const { return m_HasRendered && m_Rendered + 1 >= m_Frame; }
+
+private:
+    std::uint64_t m_Frame = 0;
+    std::uint64_t m_Rendered = 0;
+    bool m_HasRendered = false;
 };
 
 } // namespace GunAnchor

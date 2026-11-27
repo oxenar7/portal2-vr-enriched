@@ -756,6 +756,26 @@ static void TestGunAnchor()
     expect(unposed.Format().empty(), true, "a new window starts empty");
 
     expectNear(GunAnchor::Distance({0, 0, 0}, {3, 4, 0}), 5.0f, "distance between eyes");
+
+    // Aim line and ring: RenderView builds them; the end-of-frame build only fills frames
+    // without a stereo render.
+    GunAnchor::AimSchedule aim;
+    aim.OnPresent();
+    expect(aim.BuiltAtRender(), false, "before any stereo frame the end of frame builds the aim");
+    aim.OnRender();
+    aim.OnPresent();
+    expect(aim.BuiltAtRender(), true, "a stereo frame built it: the end of that frame skips");
+    expect(aim.BuiltAtRender(), true, "a portal rebuild inside the next RenderView skips too");
+    aim.OnRender();
+    expect(aim.BuiltAtRender(), true, "a second RenderView in one frame still skips");
+    aim.OnPresent();
+    aim.OnPresent(); // a menu frame: no RenderView
+    expect(aim.BuiltAtRender(), false, "after a frame without stereo the end of frame builds it");
+    aim.OnPresent();
+    expect(aim.BuiltAtRender(), false, "menus keep the end-of-frame build");
+    aim.OnRender();
+    aim.OnPresent();
+    expect(aim.BuiltAtRender(), true, "back in game RenderView takes over again");
 }
 
 int main()

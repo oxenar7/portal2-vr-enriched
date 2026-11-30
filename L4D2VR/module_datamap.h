@@ -9,6 +9,8 @@
 
 namespace ModuleDatamap {
 
+inline constexpr int kFieldEhandle = 13;
+
 // True when every page of [address, address + size) is committed and readable.
 inline bool ReadableRange(std::uintptr_t address, std::size_t size)
 {
@@ -48,8 +50,8 @@ inline std::vector<PortalDiagnostics::Section> DataSections(std::uintptr_t base)
     return sections;
 }
 
-// The one field of that name and type below maxOffset; 0 when missing or ambiguous (none of
-// the fields looked up this way sits at offset 0).
+// The field of that name and type below maxOffset; 0 when missing or ambiguous (none of the
+// fields looked up this way sits at offset 0).
 inline std::uint32_t Field(std::uintptr_t base, const char *name, int type, std::uint32_t maxOffset)
 {
     const auto offset = PortalDiagnostics::FieldOffset(DataSections(base), name, type, maxOffset);

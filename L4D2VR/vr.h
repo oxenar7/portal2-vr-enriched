@@ -180,6 +180,10 @@ public:
 	TrackingSpace::PlayspaceState m_Playspace;
 	RoomscaleMotion::Observer m_RoomscaleObserver;
 	RoomscaleMotion::Motor m_RoomscaleMotor;
+	std::uint32_t m_GroundField = 0;     // C_BaseEntity::m_hGroundEntity
+	std::uint32_t m_MoveParentField = 0; // C_BaseEntity::m_hNetworkMoveParent
+	bool m_GroundFieldLooked = false;
+	RoomscaleMotion::Ground GroundUnderPlayer(const void *player);
 	std::optional<bool> m_LastRoomscaleEligibility;
 	std::chrono::steady_clock::time_point m_NextRoomscaleEligibilityLog{};
 	PortalOrientation::Coordinator m_PortalCoordinator;

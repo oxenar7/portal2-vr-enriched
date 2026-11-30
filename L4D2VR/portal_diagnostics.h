@@ -40,16 +40,16 @@ inline std::uint32_t ReadU32(const unsigned char *bytes)
     return value;
 }
 
-// The offset of the one datamap field called `name` of the given type, read from the
-// module's data sections. Empty when the name is missing, the field is listed more than
-// once, or its offset is at least `maxOffset`. Each of the five supported games names
-// m_PortalLocal, m_vLocalUp and m_nStickCameraState once, so no per-build table is needed.
+// The offset of the datamap field called `name` of the given type, read from the module's
+// data sections. Empty when the name is missing, its entries disagree on the offset, or the
+// offset is at least `maxOffset`. Entries that agree are one field: client.dll fills some
+// datamaps while it loads, so a field listed once in the file can be listed twice in memory
+// (m_hGroundEntity is).
 inline std::optional<std::uint32_t> FieldOffset(const std::vector<Section> &sections, const char *name,
                                                 int type, std::uint32_t maxOffset)
 {
     const std::size_t length = std::strlen(name) + 1; // with its NUL
     std::optional<std::uint32_t> found;
-    int matches = 0;
     for (const auto &text : sections) {
         for (std::size_t at = 1; at + length <= text.size; ++at) {
             if (text.bytes[at] != static_cast<unsigned char>(name[0]) || text.bytes[at - 1] != 0 ||
@@ -65,13 +65,14 @@ inline std::optional<std::uint32_t> FieldOffset(const std::vector<Section> &sect
                     const std::uint32_t offset = ReadU32(data.bytes + word + 4);
                     if (offset >= maxOffset)
                         continue;
-                    ++matches;
+                    if (found && *found != offset)
+                        return std::nullopt;
                     found = offset;
                 }
             }
         }
     }
-    return matches == 1 ? found : std::nullopt;
+    return found;
 }
 
 // Where the player's local up and stick-camera state live, from the client's datamap.

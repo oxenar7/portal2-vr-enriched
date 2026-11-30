@@ -36,6 +36,26 @@ struct MotorSummary {
     std::uint64_t manualCommands = 0;
     std::uint64_t airborneCommands = 0; // walk requests held back off the ground
     float maximumErrorUnits = 0.0f;
+    std::uint64_t ridingFrames = 0;     // frames on a moving floor
+    std::uint64_t ridingCommands = 0;   // walk requests made while on one
+    float carriedUnits = 0.0f;          // how far the floors carried the walk target
+    float ridingMaximumErrorUnits = 0.0f;
+};
+
+// An entity posed as the client draws it this frame. Key 0 is the world or nothing: a floor
+// that never moves.
+struct FloorPose {
+    std::uintptr_t key = 0;
+    Vector origin{0, 0, 0};
+    float yaw = 0.0f; // degrees
+};
+
+// What the player stands on, and the top of its move-parent chain (itself without a parent).
+// The feet can step between parts of one vehicle: Mel's tram floor is several models on one
+// train, so a change of part is followed through the train they share.
+struct Ground {
+    FloorPose part;
+    FloorPose root;
 };
 
 // Experimental feedback against RenderView's unmodified Source eye anchor.
@@ -63,7 +83,8 @@ public:
 
     Vector OnRender(const Vector &sourceAnchor, const Vector &hmdOffset,
                     std::uint64_t poseSequence, std::uintptr_t playerKey,
-                    float scale, Clock::time_point now, bool airborne = false)
+                    float scale, Clock::time_point now, bool airborne = false,
+                    const Ground &ground = {})
     {
         std::lock_guard<std::mutex> lock(m_Mutex);
         if (!Finite(sourceAnchor) || !Finite(hmdOffset) || !poseSequence || !playerKey ||
@@ -86,9 +107,6 @@ public:
         }
         const bool anchorJump = m_HasRender && HorizontalLength(sourceAnchor - m_SourceAnchor) > 35.0f;
         const bool poseJump = m_HasRender && HorizontalLength(hmdOffset - m_HmdOffset) > 0.35f * scale;
-        const bool externalMotion = m_HasRender && !m_LastRequested &&
-            HorizontalLength(sourceAnchor - m_SourceAnchor) > kDeadzoneUnits &&
-            HorizontalLength(hmdOffset - m_HmdOffset) <= kDeadzoneUnits;
 
         // Off the ground the body goes where the game takes it: a funnel, a
         // fling, a fall. That travel is not an error to walk back, so the
@@ -98,6 +116,49 @@ public:
             m_OriginAnchor.y += sourceAnchor.y - m_SourceAnchor.y;
         }
         m_Airborne = airborne;
+
+        // A moving floor (Mel's tram, a lift platform) pushes the body along, and the walk target
+        // rides with it: without this, a head moving during the ride made the tram's travel an
+        // error to walk back (headset tests 2026-11-23 and 2026-11-30, pushed backwards in the
+        // tram). A turning floor carries the target around its origin. Recorded in Mel's tram on
+        // 2026-11-30: the client draws the body and the floor in step (within 0.001 units a
+        // frame in 99.9% of them, speeding up and slowing down included), so the floor's motion
+        // is the body's.
+        Vector carriedAnchor = m_SourceAnchor; // where the floor alone takes the body
+        m_Riding = false;
+        const FloorPose *from = nullptr, *to = nullptr;
+        if (!airborne && m_HasRender) {
+            if (ground.part.key && ground.part.key == m_Ground.part.key) {
+                from = &m_Ground.part;
+                to = &ground.part;
+            } else if (ground.root.key && ground.root.key == m_Ground.root.key) {
+                from = &m_Ground.root;
+                to = &ground.root;
+            }
+        }
+        if (to && Finite(to->origin) && std::isfinite(to->yaw)) {
+            const Vector carried = Carry(m_SourceAnchor, *from, *to);
+            const float distance = HorizontalLength(carried - m_SourceAnchor);
+            const float turn = std::fabs(std::remainder(to->yaw - from->yaw, 360.0f));
+            // A floor that jumps was teleported; the anchor jump below starts afresh. A floor at
+            // rest changes nothing, so rounding never builds up.
+            if (std::isfinite(distance) && distance <= kMaximumCarryUnits &&
+                turn <= kMaximumCarryDegrees && (distance > 0.0f || turn > 0.0f)) {
+                m_OriginAnchor = Carry(m_OriginAnchor, *from, *to);
+                carriedAnchor = carried;
+                m_Riding = true;
+                ++m_Summary.ridingFrames;
+                m_Summary.carriedUnits += distance;
+            }
+        }
+        m_Ground = ground;
+
+        // Motion the floor does not explain, with a still head and no walk request: the game
+        // moved the body, so start afresh from there. If the floor's own travel counted here, a
+        // ride would start afresh on every frame and real steps would never be walked.
+        const bool externalMotion = m_HasRender && !m_LastRequested &&
+            HorizontalLength(sourceAnchor - carriedAnchor) > kDeadzoneUnits &&
+            HorizontalLength(hmdOffset - m_HmdOffset) <= kDeadzoneUnits;
 
         m_SourceAnchor = sourceAnchor;
         m_HmdOffset = hmdOffset;
@@ -123,6 +184,8 @@ public:
             return SafeView(hmdOffset);
         }
         m_Summary.maximumErrorUnits = (std::max)(m_Summary.maximumErrorUnits, errorLength);
+        if (m_Riding)
+            m_Summary.ridingMaximumErrorUnits = (std::max)(m_Summary.ridingMaximumErrorUnits, errorLength);
         const float fraction = errorLength > kMaximumLeanUnits ? kMaximumLeanUnits / errorLength : 1.0f;
         m_VisualOffset = ClampVisual(m_BaseVisualOffset + m_Error * fraction);
         return SafeView(hmdOffset);
@@ -172,6 +235,8 @@ public:
         const Vector right{heading->y, -heading->x, 0.0f};
         m_LastRequested = true;
         ++m_Summary.requestedCommands;
+        if (m_Riding)
+            ++m_Summary.ridingCommands;
         return TrackingSpace::MoveAxes{
             velocity.x * heading->x + velocity.y * heading->y,
             velocity.x * right.x + velocity.y * right.y};
@@ -188,6 +253,8 @@ public:
 private:
     static constexpr float kDeadzoneUnits = 0.5f;
     static constexpr float kMaximumLeanUnits = 8.0f;
+    static constexpr float kMaximumCarryUnits = 35.0f;
+    static constexpr float kMaximumCarryDegrees = 20.0f;
 
     static bool Finite(const Vector &value)
     {
@@ -197,6 +264,18 @@ private:
     static float HorizontalLength(const Vector &value)
     {
         return std::hypot(value.x, value.y);
+    }
+
+    // A point fixed to the floor, moved from the floor's last pose to its new one (horizontal).
+    static Vector Carry(const Vector &point, const FloorPose &from, const FloorPose &to)
+    {
+        if (to.yaw == from.yaw)
+            return {point.x + (to.origin.x - from.origin.x),
+                    point.y + (to.origin.y - from.origin.y), point.z};
+        const float turn = std::remainder(to.yaw - from.yaw, 360.0f) * 3.14159265f / 180.0f;
+        const float c = std::cos(turn), s = std::sin(turn);
+        const float x = point.x - from.origin.x, y = point.y - from.origin.y;
+        return {to.origin.x + c * x - s * y, to.origin.y + s * x + c * y, point.z};
     }
 
     static Vector ClampVisual(const Vector &offset)
@@ -225,6 +304,8 @@ private:
         m_HasRender = false;
         m_ManualMovement = false;
         m_LastRequested = false;
+        m_Riding = false;
+        m_Ground = {};
         m_Error = {0.0f, 0.0f, 0.0f};
         // Preserve compensated XY across portals/tracking loss. Explicit recenter
         // clears it; forgetting it would re-add all previously accepted HMD motion.
@@ -237,6 +318,8 @@ private:
     bool m_ManualMovement = false;
     bool m_LastRequested = false;
     bool m_Airborne = false;
+    bool m_Riding = false;
+    Ground m_Ground;
     int m_LastCommand = 0;
     std::uint64_t m_PoseSequence = 0;
     std::uintptr_t m_PlayerKey = 0;

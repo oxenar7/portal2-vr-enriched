@@ -12,6 +12,7 @@
 #include "gun_models.h"
 #include "model_info_abi.h"
 #include "material_abi.h"
+#include "module_datamap.h"
 #include "sdk/ivdebugoverlay.h"
 #include <iostream>
 #include <fstream>
@@ -488,6 +489,14 @@ void VR::Update()
         if (motor.airborneCommands)
             Logger::Write("Roomscale: " + std::to_string(motor.airborneCommands) +
                 " walk requests held back while off the ground (funnel, jump or fall)");
+        if (motor.ridingFrames) {
+            char text[200];
+            std::snprintf(text, sizeof(text), "Roomscale: rode a moving floor for %llu frames, carried %.0f units; "
+                "%llu walk requests while riding, largest walk error %.1f units",
+                static_cast<unsigned long long>(motor.ridingFrames), motor.carriedUnits,
+                static_cast<unsigned long long>(motor.ridingCommands), motor.ridingMaximumErrorUnits);
+            Logger::Write(text);
+        }
         if (m_ControllerUses || m_ControllerUsesDropped) {
             Logger::Write("Controller use: " + std::to_string(m_ControllerUses) +
                 " targets picked with the gun's aim, " + std::to_string(m_ControllerUsesDropped) +
@@ -3352,6 +3361,68 @@ Vector VR::GetHmdViewOffset()
     return offset;
 }
 
+// The entity the client stands the local player on and the top of its move-parent chain,
+// posed as they are drawn now. The world and anything unreadable come back as key 0: a floor
+// that does not move.
+RoomscaleMotion::Ground VR::GroundUnderPlayer(const void *player)
+{
+    if (!m_GroundFieldLooked) {
+        m_GroundFieldLooked = true;
+        m_GroundField = ModuleDatamap::Field(m_Game->m_BaseClient, "m_hGroundEntity",
+            ModuleDatamap::kFieldEhandle, 0x4000);
+        m_MoveParentField = ModuleDatamap::Field(m_Game->m_BaseClient, "m_hNetworkMoveParent",
+            ModuleDatamap::kFieldEhandle, 0x4000);
+        char text[200];
+        if (m_GroundField)
+            std::snprintf(text, sizeof(text), "Roomscale: the floor under the player is read at +0x%X, its "
+                "move parent at +0x%X; moving floors carry the walk target", m_GroundField, m_MoveParentField);
+        else
+            std::snprintf(text, sizeof(text), "Roomscale: m_hGroundEntity not found in client.dll's datamap; "
+                "moving floors are not followed");
+        Logger::Write(text);
+    }
+    const auto *offsets = m_Game->m_Offsets;
+    if (!player || !m_GroundField || !offsets->GetViewmodelAbsOrigin.address ||
+        !offsets->GetViewmodelAbsAngles.address)
+        return {};
+    const auto handleAt = [](const void *entity, std::uint32_t field) {
+        return *reinterpret_cast<const std::uint32_t *>(static_cast<const std::uint8_t *>(entity) + field);
+    };
+    // CBaseHandle: entry index in the low 16 bits, serial above; the world is entry 0.
+    const auto entityOf = [this](std::uint32_t handle) -> void * {
+        const std::uint32_t index = handle & 0xFFFF;
+        if (handle == 0xFFFFFFFFu || index == 0 || index >= 2048)
+            return nullptr;
+        return m_Game->GetClientEntity(static_cast<int>(index));
+    };
+    // C_BaseEntity::GetAbsOrigin and GetAbsAngles bring a parented floor (Mel's tram body rides
+    // its train) up to date first.
+    const auto poseOf = [offsets](std::uint32_t handle, void *entity) {
+        const Vector origin = reinterpret_cast<tGetViewmodelAbsOrigin>(
+            offsets->GetViewmodelAbsOrigin.address)(entity);
+        const QAngle angles = reinterpret_cast<tGetViewmodelAbsAngles>(
+            offsets->GetViewmodelAbsAngles.address)(entity);
+        return RoomscaleMotion::FloorPose{handle, origin, angles.y};
+    };
+    std::uint32_t handle = handleAt(player, m_GroundField);
+    void *entity = entityOf(handle);
+    if (!entity)
+        return {};
+    RoomscaleMotion::Ground ground;
+    ground.part = poseOf(handle, entity);
+    constexpr int kMaximumParents = 8;
+    for (int depth = 0; m_MoveParentField && depth < kMaximumParents; ++depth) {
+        const std::uint32_t parentHandle = handleAt(entity, m_MoveParentField);
+        void *parent = entityOf(parentHandle);
+        if (!parent)
+            break;
+        handle = parentHandle;
+        entity = parent;
+    }
+    ground.root = poseOf(handle, entity);
+    return ground;
+}
+
 void VR::UpdateRoomscaleRenderAnchor(const Vector &sourceAnchor)
 {
     if (m_Config.roomscaleMode != RoomscaleMotion::Mode::ActiveExperimental)
@@ -3380,7 +3451,8 @@ void VR::UpdateRoomscaleRenderAnchor(const Vector &sourceAnchor)
     const bool airborne = player && flagsOffset && !(*reinterpret_cast<const int *>(
         reinterpret_cast<const std::uint8_t *>(player) + flagsOffset) & kOnGround);
     (void)m_RoomscaleMotor.OnRender(sourceAnchor, m_HmdPosRelative,
-        m_PoseFetchSequence, reinterpret_cast<std::uintptr_t>(player), m_VRScale, now, airborne);
+        m_PoseFetchSequence, reinterpret_cast<std::uintptr_t>(player), m_VRScale, now, airborne,
+        airborne ? RoomscaleMotion::Ground{} : GroundUnderPlayer(player));
     // Rebuild the beam/trace after compensation, before either eye uses it.
     UpdateAimFeedback(player);
 }

@@ -630,6 +630,56 @@ static void TestShadowDepthReuse()
     expect(ParseConfig(badReuse, ConfigSnapshot{}).errors.empty(), false, "an unknown ShadowMapReuse is an error");
 }
 
+enum class TramFloor { OnePart, ChangingParts, Unknown };
+
+struct TramRide {
+    int requests = 0;
+    int ridingFrames = 0;
+    float endLag = 0.0f;          // body to real head at the end
+    float maximumDrift = 0.0f;    // along the track, where the head never goes
+    float maximumEyeError = 0.0f; // drawn eyes to real head
+};
+
+// Ten seconds at 90 fps in a tram moving `speed` units a frame along x, with a body that obeys
+// the walk requests. After a second the head takes a 26-unit (60 cm) step along y at 0.1 units a
+// frame. A head slower than the deadzone is what hid the fault on 2026-11-29: the old fixture
+// moved it 0.6 units a frame, so the tram's own travel never counted as external motion there.
+static TramRide RideTram(float speed, TramFloor floor)
+{
+    RoomscaleMotion::Motor motor;
+    TramRide result;
+    const auto start = std::chrono::steady_clock::time_point{} + std::chrono::seconds(1);
+    Vector walked{0, 0, 0}; // the body, relative to the tram
+    float head = 0.0f;
+    for (int frame = 0; frame < 900; ++frame) {
+        const auto now = start + std::chrono::microseconds(11111LL * frame);
+        if (frame >= 90)
+            head = (std::min)(26.0f, 0.1f * (frame - 90));
+        const float travel = speed * frame;
+        RoomscaleMotion::Ground ground;
+        if (floor != TramFloor::Unknown) {
+            // Mel's two floor parts face opposite ways, on one train.
+            const bool second = floor == TramFloor::ChangingParts && (frame & 1);
+            ground.part = second ? RoomscaleMotion::FloorPose{340, {travel + 60.0f, 8, 0}, 180.0f}
+                                 : RoomscaleMotion::FloorPose{371, {travel - 60.0f, 8, 0}, 0.0f};
+            ground.root = {369, {travel, 0, 0}, 0.0f};
+        }
+        const Vector view = motor.OnRender({travel + walked.x, walked.y, 64}, {0, head, 0},
+                                           1 + frame, 1, 43.2f, now, false, ground);
+        result.maximumEyeError = (std::max)(result.maximumEyeError,
+            std::hypot(walked.x + view.x, walked.y + view.y - head));
+        if (const auto move = motor.OnCommand(1 + frame, {1, 0, 0}, false, now)) {
+            ++result.requests;
+            walked.x += move->forward / 90.0f; // facing +x, so right is -y
+            walked.y -= move->side / 90.0f;
+        }
+        result.maximumDrift = (std::max)(result.maximumDrift, std::fabs(walked.x));
+    }
+    result.endLag = std::fabs(head - walked.y);
+    result.ridingFrames = static_cast<int>(motor.TakeSummary().ridingFrames);
+    return result;
+}
+
 static void TestPortalDiagnostics()
 {
     using namespace PortalDiagnostics;
@@ -648,9 +698,14 @@ static void TestPortalDiagnostics()
                "a datamap field of another type is not taken");
         expect(FieldOffset(map.Sections(), "m_PortalLocal", kFieldEmbedded, 0x1000).has_value(), false,
                "a datamap offset past the limit is not taken");
+        // client.dll fills some datamaps while it loads, so one field can be listed twice in
+        // memory (m_hGroundEntity is): the lookup failed on it in both games on 2026-11-30.
+        map.Entry(kFieldVector, up, 0x13C);
+        const auto repeated = FieldOffset(map.Sections(), "m_vLocalUp", kFieldVector, 0x400);
+        expect(repeated && *repeated == 0x13C, true, "entries that agree on the offset are one field");
         map.Entry(kFieldVector, up, 0x140);
         expect(FieldOffset(map.Sections(), "m_vLocalUp", kFieldVector, 0x400).has_value(), false,
-               "a field listed twice is ambiguous");
+               "a field listed at two offsets is ambiguous");
         expect(FindPlayerLayout(map.Sections()).Valid(), false, "an ambiguous field disables the local-up lines");
     }
     {
@@ -1327,6 +1382,104 @@ int main()
     const auto landed = funnelMotor.OnCommand(33, {1, 0, 0}, false, motorTime);
     expect(landed.has_value(), true, "after landing the body walks under the head");
     if (landed) expectNear(landed->forward, 48.0f, "landing walks off only the head's own movement");
+
+    // A moving floor carries the walk target: a head leaning sideways in Mel's tram is
+    // walked sideways, never back along the track (headset test 2026-11-23).
+    RoomscaleMotion::Motor tramMotor;
+    RoomscaleMotion::Ground tram{{77, {500, 0, 0}, 0.0f}, {77, {500, 0, 0}, 0.0f}};
+    tramMotor.OnRender({0, 0, 64}, {0, 0, 0}, 1, 1, 43.2f, motorTime, false, tram);
+    int tramRequests = 0, tramBackwards = 0, tramWrongSide = 0;
+    for (int frame = 1; frame <= 40; ++frame) {
+        tram.part.origin.x = tram.root.origin.x = 500.0f + 2.0f * frame;
+        const float lean = 0.6f * (std::min)(frame, 10);
+        tramMotor.OnRender({2.0f * frame, 0, 64}, {0, lean, 0}, 1 + frame, 1, 43.2f, motorTime, false, tram);
+        const auto step = tramMotor.OnCommand(frame, {1, 0, 0}, false, motorTime);
+        if (!step) continue;
+        ++tramRequests;
+        if (step->forward < -0.5f) ++tramBackwards;
+        if (step->side > -1.0f) ++tramWrongSide;
+    }
+    expect(tramRequests > 25, true, "a lean on a moving floor is still walked");
+    expectInt(tramBackwards, 0, "the floor's travel is never walked back");
+    expectInt(tramWrongSide, 0, "the walk follows the head's own lean");
+    auto tramSummary = tramMotor.TakeSummary();
+    expectInt(static_cast<int>(tramSummary.ridingFrames), 40, "every frame of the ride is counted");
+    expectNear(tramSummary.carriedUnits, 80.0f, "the carried distance is the floor's travel");
+    expect(tramSummary.ridingCommands == static_cast<std::uint64_t>(tramRequests), true,
+           "walk requests while riding are counted");
+
+    // A whole ride in a closed loop, at a real head's speed (see RideTram).
+    const TramRide parked = RideTram(0.0f, TramFloor::OnePart);
+    expect(parked.requests > 50 && parked.endLag < 1.0f, true, "a real step on a floor at rest is walked");
+    expectInt(parked.ridingFrames, 0, "a floor at rest is no ride");
+    const TramRide ride = RideTram(1.27f, TramFloor::OnePart);
+    expect(ride.endLag < 1.0f, true, "a real step in the moving tram is walked");
+    expect(ride.maximumDrift < 1.0f, true, "the moving tram never pushes the body along the track");
+    expect(ride.maximumEyeError < 0.01f, true, "the eyes stay on the real head in the moving tram");
+    expect(std::abs(ride.requests - parked.requests) <= 2, true, "the ride walks exactly like the parked tram");
+    const TramRide twoParts = RideTram(1.27f, TramFloor::ChangingParts);
+    expect(twoParts.endLag < 1.0f && twoParts.maximumDrift < 1.0f, true,
+           "stepping between parts of one train on every frame changes nothing");
+    const TramRide unseenFloor = RideTram(1.27f, TramFloor::Unknown);
+    expect(unseenFloor.endLag > 10.0f, true, "without the floor the step is lost: the fixture shows the old fault");
+
+    // Motion the floor does not explain still starts afresh; the floor's own does not.
+    RoomscaleMotion::Motor pushedMotor;
+    RoomscaleMotion::Ground pushFloor{{55, {0, 0, 0}, 0.0f}, {55, {0, 0, 0}, 0.0f}};
+    pushedMotor.OnRender({0, 0, 64}, {0, 0, 0}, 1, 1, 43.2f, motorTime, false, pushFloor);
+    pushFloor.part.origin.x = pushFloor.root.origin.x = 2.0f;
+    pushedMotor.OnRender({7, 0, 64}, {0, 0, 0}, 2, 1, 43.2f, motorTime, false, pushFloor);
+    expect(pushedMotor.OnCommand(1, {1, 0, 0}, false, motorTime).has_value(), false,
+           "a push on a moving floor starts afresh and is not walked back");
+
+    // Stepping from one vehicle to another, or off it, carries nothing.
+    RoomscaleMotion::Motor changeMotor;
+    changeMotor.OnRender({0, 0, 64}, {0, 0, 0}, 1, 1, 43.2f, motorTime, false,
+                         {{10, {0, 0, 0}, 0.0f}, {1, {0, 0, 0}, 0.0f}});
+    changeMotor.OnRender({0, 0, 64}, {0, 0, 0}, 2, 1, 43.2f, motorTime, false,
+                         {{20, {9, 0, 0}, 0.0f}, {2, {9, 0, 0}, 0.0f}});
+    changeMotor.OnRender({0, 0, 64}, {0, 0, 0}, 3, 1, 43.2f, motorTime, false, {});
+    expectInt(static_cast<int>(changeMotor.TakeSummary().ridingFrames), 0,
+              "another vehicle's floor, or the world, carries nothing");
+
+    // In the air the body already takes the anchor along: the floor is not added on top.
+    RoomscaleMotion::Motor hopMotor;
+    RoomscaleMotion::Ground hopFloor{{56, {0, 0, 0}, 0.0f}, {56, {0, 0, 0}, 0.0f}};
+    hopMotor.OnRender({0, 0, 64}, {0, 0, 0}, 1, 1, 43.2f, motorTime, false, hopFloor);
+    hopFloor.part.origin.x = hopFloor.root.origin.x = 2.0f;
+    hopMotor.OnRender({2, 0, 70}, {0, 0, 0}, 2, 1, 43.2f, motorTime, true, hopFloor);
+    expectInt(static_cast<int>(hopMotor.TakeSummary().ridingFrames), 0, "a hop in the tram is not carried twice");
+    hopMotor.OnRender({2, 0, 64}, {0, 0, 0}, 3, 1, 43.2f, motorTime, false, hopFloor);
+    expect(hopMotor.OnCommand(1, {1, 0, 0}, false, motorTime).has_value(), false,
+           "landing in the tram leaves nothing to walk");
+
+    // A turning floor carries the target around its origin.
+    RoomscaleMotion::Motor turnMotor;
+    RoomscaleMotion::Ground turntable{{88, {100, 0, 0}, 0.0f}, {88, {100, 0, 0}, 0.0f}};
+    turnMotor.OnRender({0, 0, 64}, {0, 0, 0}, 1, 1, 43.2f, motorTime, false, turntable);
+    int turnRequests = 0, turnOffLean = 0;
+    for (int frame = 1; frame <= 40; ++frame) {
+        const float yaw = 1.5f * frame;
+        const float radians = yaw * 3.14159265f / 180.0f;
+        turntable.part.yaw = turntable.root.yaw = yaw;
+        const Vector body{100.0f - 100.0f * std::cos(radians), -100.0f * std::sin(radians), 64};
+        const float lean = 0.6f * (std::min)(frame, 10);
+        turnMotor.OnRender(body, {0, lean, 0}, 1 + frame, 1, 43.2f, motorTime, false, turntable);
+        const auto step = turnMotor.OnCommand(frame, {1, 0, 0}, false, motorTime);
+        if (!step) continue;
+        ++turnRequests;
+        if (std::fabs(step->forward) > 0.5f) ++turnOffLean;
+    }
+    expect(turnRequests > 25, true, "a lean on a turning floor is still walked");
+    expectInt(turnOffLean, 0, "the floor's turn is never walked back");
+
+    // A floor that jumps is not followed; the body's jump starts afresh.
+    RoomscaleMotion::Motor jumpMotor;
+    RoomscaleMotion::Ground jumpFloor{{99, {0, 0, 0}, 0.0f}, {99, {0, 0, 0}, 0.0f}};
+    jumpMotor.OnRender({0, 0, 64}, {0, 0, 0}, 1, 1, 43.2f, motorTime, false, jumpFloor);
+    jumpFloor.part.origin.x = jumpFloor.root.origin.x = 400.0f;
+    jumpMotor.OnRender({400, 0, 64}, {0, 0, 0}, 2, 1, 43.2f, motorTime, false, jumpFloor);
+    expectInt(static_cast<int>(jumpMotor.TakeSummary().ridingFrames), 0, "a teleported floor is no ride");
 
     RoomscaleMotion::Motor blockedMotor;
     blockedMotor.OnRender({0, 0, 64}, {0, 0, 0}, 1, 1, 43.2f, motorTime);

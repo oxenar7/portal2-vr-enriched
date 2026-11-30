@@ -2,6 +2,7 @@
 
 #include <chrono>
 #include <cstdint>
+#include <cstring>
 
 // What +use would act on while the gun aims it (ControllerAimedUse). The server's use
 // search reports it once a tick; the aim line and the gun hand show it before the press.
@@ -46,6 +47,23 @@ inline constexpr int kPressUseCaps = 0x7;
 inline bool PressUsable(int objectCaps)
 {
     return (objectCaps & kPressUseCaps) != 0;
+}
+
+// The server entity's m_nRenderMode (FIELD_CHARACTER) and m_fEffects (FIELD_INTEGER), read
+// from server.dll's datamap at run time: +0xB9 and +0xA8 in all five supported games.
+inline constexpr int kFieldCharacter = 8;
+inline constexpr int kRenderNone = 10;  // kRenderNone: never drawn
+inline constexpr int kEffectNoDraw = 0x20; // EF_NODRAW
+
+// A model nobody can see is not something to press: Mel's tram carries an invisible, usable
+// npc_personality_core ("@cave", Cave Johnson's voice) above the player's head, and the gun hand
+// ticked on it all ride long (headset test 2026-11-23). Brush entities (model "*N") stay: Mel's
+// 100 invisible func_buttons sit on the world's own drawn surfaces and are meant to be pressed.
+// So do button classes: a map can hide a prop_button behind a model of its own.
+inline bool UnseenModel(int renderMode, int effects, bool brushModel, const char *className)
+{
+    return !brushModel && (renderMode == kRenderNone || (effects & kEffectNoDraw) != 0) &&
+        !(className && std::strstr(className, "button"));
 }
 
 class Hover {

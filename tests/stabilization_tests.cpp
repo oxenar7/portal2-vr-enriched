@@ -1766,6 +1766,13 @@ int main()
     expect(UseTarget::PressUsable(0x1), true, "an impulse-use button is a target");
     expect(UseTarget::PressUsable(0x2 | 0x8), true, "continuous use counts even beside directional use");
     expect(UseTarget::PressUsable(0x4), true, "an on/off use target counts");
+    expect(UseTarget::UnseenModel(10, 0, false, "npc_personality_core"), true, "an invisible model (Mel's @cave core) is no target");
+    expect(UseTarget::UnseenModel(0, 0x20, false, "prop_dynamic"), true, "a model with EF_NODRAW is no target");
+    expect(UseTarget::UnseenModel(10, 0x20, true, "func_button"), false, "an invisible brush button stays a target");
+    expect(UseTarget::UnseenModel(0, 0x10, false, "prop_dynamic"), false, "a drawn model with other effects stays");
+    expect(UseTarget::UnseenModel(5, 0, false, "prop_dynamic"), false, "a model in another render mode stays");
+    expect(UseTarget::UnseenModel(10, 0, false, "prop_button"), false, "an invisible pedestal button stays a target");
+    expect(UseTarget::UnseenModel(10, 0, false, nullptr), true, "an unreadable class name gets no exception");
     {
         // MaterialAbi::Real: the CMaterial behind the queue-friendly wrapper.
         struct Fake { const void *table; void *inner; };

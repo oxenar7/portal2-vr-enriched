@@ -16,6 +16,7 @@
 #include "eye_hud.h"
 #include "game_profile.h"
 #include "portal_diagnostics.h"
+#include "module_datamap.h"
 #include "material_abi.h"
 #include <Windows.h>
 #include <intrin.h>
@@ -108,22 +109,6 @@ static bool ReadGameMemory(const void *address, void *out, std::size_t size)
         bytesRead == size;
 }
 
-// True when every page of [address, address + size) is committed and readable.
-static bool ReadableRange(std::uintptr_t address, std::size_t size)
-{
-    const std::uintptr_t end = address + size;
-    while (address < end) {
-        MEMORY_BASIC_INFORMATION info{};
-        if (!VirtualQuery(reinterpret_cast<const void *>(address), &info, sizeof(info)) ||
-            info.State != MEM_COMMIT || (info.Protect & (PAGE_NOACCESS | PAGE_GUARD)) ||
-            !(info.Protect & (PAGE_READONLY | PAGE_READWRITE | PAGE_WRITECOPY | PAGE_EXECUTE_READ |
-                              PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY)))
-            return false;
-        address = reinterpret_cast<std::uintptr_t>(info.BaseAddress) + info.RegionSize;
-    }
-    return true;
-}
-
 // The player's local up and stick-camera fields, read once from client.dll's datamap.
 static const PortalDiagnostics::PlayerLayout &PortalPlayerLayout(std::uintptr_t clientBase)
 {
@@ -132,24 +117,7 @@ static const PortalDiagnostics::PlayerLayout &PortalPlayerLayout(std::uintptr_t 
     if (tried)
         return layout;
     tried = true;
-    std::vector<PortalDiagnostics::Section> sections;
-    const auto *dos = reinterpret_cast<const IMAGE_DOS_HEADER *>(clientBase);
-    if (clientBase && dos->e_magic == IMAGE_DOS_SIGNATURE) {
-        const auto *nt = reinterpret_cast<const IMAGE_NT_HEADERS32 *>(clientBase + dos->e_lfanew);
-        if (nt->Signature == IMAGE_NT_SIGNATURE) {
-            const IMAGE_SECTION_HEADER *section = IMAGE_FIRST_SECTION(nt);
-            for (WORD i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++section) {
-                if ((section->Characteristics & IMAGE_SCN_MEM_EXECUTE) ||
-                    !(section->Characteristics & IMAGE_SCN_CNT_INITIALIZED_DATA))
-                    continue;
-                const std::uintptr_t address = clientBase + section->VirtualAddress;
-                const std::size_t size = (std::min)(section->Misc.VirtualSize, section->SizeOfRawData);
-                if (size && ReadableRange(address, size))
-                    sections.push_back({reinterpret_cast<const unsigned char *>(address), size, address});
-            }
-        }
-    }
-    layout = PortalDiagnostics::FindPlayerLayout(sections);
+    layout = PortalDiagnostics::FindPlayerLayout(ModuleDatamap::DataSections(clientBase));
     char text[160];
     if (layout.Valid())
         std::snprintf(text, sizeof(text), "Portal diagnostics: player local up at +0x%X, stick camera at +0x%X",
@@ -1526,6 +1494,59 @@ static int ServerObjectCaps(void *entity)
 	return (*reinterpret_cast<ObjectCaps **>(entity))[UseTarget::kObjectCapsSlot](entity);
 }
 
+// Server CBaseEntity::m_nRenderMode and m_fEffects, looked up once in server.dll's datamap.
+struct ServerRenderFields
+{
+	std::uint32_t renderMode = 0;
+	std::uint32_t effects = 0;
+	bool Valid() const { return renderMode && effects; }
+};
+
+static const ServerRenderFields &RenderFields(std::uintptr_t serverBase)
+{
+	static const ServerRenderFields fields = [serverBase] {
+		const ServerRenderFields found{
+			ModuleDatamap::Field(serverBase, "m_nRenderMode", UseTarget::kFieldCharacter, 0x400),
+			ModuleDatamap::Field(serverBase, "m_fEffects", PortalDiagnostics::kFieldInteger, 0x400)};
+		char text[160];
+		if (found.Valid())
+			std::snprintf(text, sizeof(text), "Use skips models nobody can see (render mode at +0x%X, effects at +0x%X)",
+				found.renderMode, found.effects);
+		else
+			std::snprintf(text, sizeof(text), "Use render fields not found in server.dll's datamap: invisible models stay usable");
+		Logger::Write(text);
+		return found;
+	}();
+	return fields;
+}
+
+// A server entity drawn as nothing, other than a brush (see UseTarget::UnseenModel).
+static bool UnseenModelEntity(const void *entity, std::uintptr_t serverBase)
+{
+	const auto &fields = RenderFields(serverBase);
+	if (!entity || !fields.Valid())
+		return false;
+	const auto *base = static_cast<const unsigned char *>(entity);
+	std::uint8_t renderMode = 0;
+	int effects = 0;
+	const char *model = nullptr;
+	char first = 0;
+	if (!ReadGameMemory(base + fields.renderMode, &renderMode, sizeof(renderMode)) ||
+		!ReadGameMemory(base + fields.effects, &effects, sizeof(effects)))
+		return false;
+	if (ReadGameMemory(base + HeldObject::kModelName, &model, sizeof(model)) && model)
+		ReadGameMemory(model, &first, sizeof(first));
+	if (!UseTarget::UnseenModel(renderMode, effects, first == '*', nullptr))
+		return false;
+	char className[32]{};
+	const char *name = nullptr;
+	if (ReadGameMemory(base + HeldObject::kClassName, &name, sizeof(name)) && name)
+		for (std::size_t i = 0; i + 1 < sizeof(className); ++i)
+			if (!ReadGameMemory(name + i, &className[i], 1) || !className[i])
+				break;
+	return UseTarget::UnseenModel(renderMode, effects, first == '*', className);
+}
+
 // The gun's straight ray with the server's collision, for the gunless ring: the client never
 // gets some of it (Mel's tram floor). One trace a tick, just long enough for the ring's reach.
 // Call only while dServerPollForUse has the gun answering for this player's eyes.
@@ -1561,6 +1582,12 @@ void __fastcall Hooks::dServerPollForUse(void* ecx, void* edx, bool basicUse, vo
 	m_VR->m_OverrideEyeAngles = true;
 	m_UseAimPlayer = ecx;
 	hkServerPollForUse.fOriginal(ecx, basicUse, useEntity, usePortal);
+	const std::uintptr_t serverBase = m_Game->m_BaseServer;
+	if (useEntity && *useEntity && UnseenModelEntity(*useEntity, serverBase)) {
+		if (IsLocalPlayerEntity(ecx))
+			m_VR->NoteUnseenUseTarget(*useEntity);
+		*useEntity = nullptr;
+	}
 	// Picks through a portal keep the game's own search; the straight ray cannot judge them.
 	if (useEntity && *useEntity && !(usePortal && *usePortal) && !GunRayReaches(ecx, *useEntity)) {
 		*useEntity = nullptr;
@@ -1571,6 +1598,10 @@ void __fastcall Hooks::dServerPollForUse(void* ecx, void* edx, bool basicUse, vo
 		// What a press would act on right now: the aim line and the gun hand show it.
 		void *portal = nullptr;
 		void *hover = useEntity && *useEntity ? *useEntity : FindUseEntity(ecx, &portal);
+		if (hover && UnseenModelEntity(hover, serverBase)) {
+			m_VR->NoteUnseenUseTarget(hover);
+			hover = nullptr;
+		}
 		if (hover && !portal && !GunRayReaches(ecx, hover))
 			hover = nullptr;
 		if (hover) {

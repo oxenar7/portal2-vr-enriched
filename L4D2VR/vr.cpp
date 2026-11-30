@@ -1918,6 +1918,18 @@ void VR::NoteUseHover(void *entity)
         QueueHapticEvent(Haptics::Event::UseHover);
 }
 
+// An invisible model the use search found and the gun skipped; each new one once.
+void VR::NoteUnseenUseTarget(const void *entity)
+{
+    const auto key = reinterpret_cast<std::uintptr_t>(entity);
+    if (!key || key == m_UnseenLoggedEntity || m_UnseenLogLines >= 20)
+        return;
+    m_UnseenLoggedEntity = key;
+    ++m_UnseenLogLines;
+    Logger::Write("Use skips an entity nobody can see: " + HeldEntityText(entity, HeldObject::kClassName) +
+        " (" + HeldEntityText(entity, HeldObject::kModelName) + ")");
+}
+
 // Called from the server's use search, once a tick, with the gun's straight ray.
 void VR::NoteServerAim(const Vector &direction, float distance, const Vector &normal, bool hit)
 {

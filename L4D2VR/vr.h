@@ -92,6 +92,8 @@ public:
 	std::chrono::steady_clock::time_point m_ServerAimAt{};
 	std::uintptr_t m_HoverLoggedEntity = 0;
 	int m_HoverLogLines = 0;
+	std::uintptr_t m_UnseenLoggedEntity = 0;
+	int m_UnseenLogLines = 0;
 	bool m_WorldAimMarkerCadenceLogged = false;
 	std::chrono::steady_clock::time_point m_LastWorldAimMarkerUpdate{};
 	bool m_HUDCaptureLogged = false;
@@ -517,6 +519,7 @@ public:
 	// A press whose pick the gun's ray did not reach (the game's wide search found it).
 	void NoteControllerUseDropped() { ++m_ControllerUsesDropped; }
 	void NoteUseHover(void *entity);
+	void NoteUnseenUseTarget(const void *entity);
 	void NoteServerAim(const Vector &direction, float distance, const Vector &normal, bool hit);
 	void QueueNativeRumble(int slot, int index, int data, int flags);
 	void QueueHapticEvent(Haptics::Event event);

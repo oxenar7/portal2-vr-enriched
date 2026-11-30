@@ -8,7 +8,7 @@ ExplicitTiming=true # Start SteamVR's GPU clock at the first eye instead of insi
 PerfAbSeconds=0 # Automatic A/B test: swap the two commands below this often and mark perf log windows ab=0/1; 0 turns it off
 PerfAbCommandA=cl_threaded_bone_setup 0;r_threaded_shadow_clip 0
 PerfAbCommandB=cl_threaded_bone_setup 1;r_threaded_shadow_clip 1
-ShadowMapReuse=AB # On renders each light's shadow map once per frame for both eyes; Off renders it per eye; AB alternates them every PerfAbSeconds (30 when 0) for the perf log
+ShadowMapReuse=On # On renders each light's shadow map once per frame for both eyes; Off renders it per eye; AB alternates them every PerfAbSeconds (30 when 0) for the perf log
 TrackingMode=Seated # Standing uses SteamVR floor height; changing this requires a restart
 MovementDirection=HMD # HMD, LeftController, RightController
 RoomscaleMode=Off # Off, Observe (no movement), or ActiveExperimental (unverified CUserCmd movement; LegacyYaw + 6DOF required; restart)

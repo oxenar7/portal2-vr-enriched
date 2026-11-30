@@ -26,7 +26,7 @@ struct ConfigSnapshot {
     std::string perfAbCommandB;
     // Shadow maps of projected-texture lights once per stereo frame; AB alternates Off and On
     // every PerfAbSeconds (30 when that is 0) and marks the perf log windows ab=0/1.
-    ShadowDepthReuse::Mode shadowMapReuse = ShadowDepthReuse::Mode::Off;
+    ShadowDepthReuse::Mode shadowMapReuse = ShadowDepthReuse::Mode::On;
     TrackingSpace::TrackingMode trackingMode = TrackingSpace::TrackingMode::Seated;
     TrackingSpace::MovementDirection movementDirection = TrackingSpace::MovementDirection::Hmd;
     RoomscaleMotion::Mode roomscaleMode = RoomscaleMotion::Mode::Off;

@@ -622,7 +622,7 @@ static void TestShadowDepthReuse()
     Forward(View{{0, 0, 0}, {0, 90, 0}}.angles, forward);
     expectNear(forward[1], 1.0f, "yaw 90 looks along +y");
 
-    expect(ConfigSnapshot{}.shadowMapReuse == Mode::Off, true, "shadow map reuse is off without a config entry");
+    expect(ConfigSnapshot{}.shadowMapReuse == Mode::On, true, "shadow map reuse is on without a config entry");
     std::istringstream reuseConfig("ShadowMapReuse=AB # test\n");
     expect(ParseConfig(reuseConfig, ConfigSnapshot{}).value.shadowMapReuse == Mode::AB, true,
            "ShadowMapReuse=AB starts the A/B test");

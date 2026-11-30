@@ -57,6 +57,12 @@ class SettingsTests(unittest.TestCase):
                               "ViewmodelPosCustomOffsetY": 0, "ViewmodelPosCustomOffsetZ": 0}.items():
                 self.assertEqual(float(result[key]), want, key)
 
+    def test_shipped_config_never_runs_an_ab_test(self):
+        # An A/B test alternates the rendering every 30 seconds: for measuring only.
+        values = config_values(TEMPLATE)
+        self.assertEqual(values["ShadowMapReuse"], "On")
+        self.assertEqual(float(values["PerfAbSeconds"]), 0)
+
     def test_invalid_values_are_rejected_instead_of_emitted_to_game(self):
         invalid = {"TurnSpeed": ["0", "2.01", "nan", "1_0", "1x"],
                    "SnapTurnAngle": ["0", "181"], "VRScale": ["0", "201", "inf"],

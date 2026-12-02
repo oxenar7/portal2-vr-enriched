@@ -26,9 +26,9 @@ class Game:
 PORTAL2 = Game("portal2", "Portal 2", "620", "Portal 2", "portal2", ("portal2.exe",),
                "Valve's single-player campaign.")
 ALIVE_AND_KICKING = Game("aak", "Portal: Alive & Kicking", "270470", "Alive and Kicking", "AAK",
-                         ("portal2.exe", "aak.exe"), "A free fan-made campaign on Portal 2's engine.")
+                         ("portal2.exe", "aak.exe"), "A free fan-made remake of the first Portal game inside Portal 2's engine.")
 PORTAL_STORIES_MEL = Game("mel", "Portal Stories: Mel", "317400", "Portal Stories Mel", "portal_stories",
-                          ("portal2.exe",), "A free fan-made story campaign on Portal 2's engine.")
+                          ("portal2.exe",), "A free fan-made story campaign set between Portal and Portal 2.")
 PORTAL_RELOADED = Game("reloaded", "Portal Reloaded", "1255980", "Portal Reloaded", "portalreloaded",
                        ("portal2.exe",), "A free fan-made campaign with a third portal that travels in time.")
 THINKING_WITH_TIME_MACHINE = Game("twtm", "Thinking with Time Machine", "286080", "Thinking with Time Machine",

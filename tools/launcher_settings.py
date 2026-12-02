@@ -362,6 +362,21 @@ def without_hand_set_hd_gun_offsets(values: dict) -> dict:
     return {**values, **{key: "0" for key in _HAND_SET_HD_GUN_OFFSETS}}
 
 
+def _upgraded_values(values):
+    """Saved values brought up to this schema without writing: settings added since in whole
+    groups get their defaults, retired options their fixed values. Anything else, such as a
+    partly upgraded or unknown set, is left for validate_settings to refuse."""
+    if not isinstance(values, dict):
+        return values
+    all_keys = {item.key for item in SETTINGS}
+    missing = all_keys - values.keys()
+    groups = [group for group in _ADDED_KEY_GROUPS if group & missing]
+    if (values.keys() <= all_keys and missing and all(group <= missing for group in groups)
+            and missing == frozenset().union(*groups)):
+        values = {**values, **{item.key: item.default for item in SETTINGS if item.key in missing}}
+    return without_hand_set_hd_gun_offsets(user_values(values))
+
+
 def load_preferences(path: Path, legacy: dict) -> dict:
     if not path.exists():
         return _validated_preferences({"version": 1, "game_dir": legacy["game_dir"],
@@ -371,26 +386,19 @@ def load_preferences(path: Path, legacy: dict) -> dict:
         # Upgrade only previous complete schemas, without writing on load.
         # Unknown, missing and partially upgraded schemas still fail validation.
         if isinstance(prefs, dict) and isinstance(prefs.get("values"), dict):
-            all_keys = {item.key for item in SETTINGS}
-            missing = all_keys - prefs["values"].keys()
-            groups = [group for group in _ADDED_KEY_GROUPS if group & missing]
-            if (prefs["values"].keys() <= all_keys and missing and all(group <= missing for group in groups)
-                    and missing == frozenset().union(*groups)):
-                prefs = {**prefs, "values": {**prefs["values"],
-                         **{item.key: item.default for item in SETTINGS if item.key in missing}}}
-            prefs = {**prefs, "values": without_hand_set_hd_gun_offsets(user_values(prefs["values"]))}
+            prefs = {**prefs, "values": _upgraded_values(prefs["values"])}
         return _validated_preferences(prefs)
     except (OSError, UnicodeError, ValueError) as error:
         raise ValueError(f"Cannot read launcher preferences {path}: {error}. The file was not changed.") from error
 
 
-def save_preferences(path: Path, prefs: dict) -> None:
-    validated = _validated_preferences(prefs)
+def _write_atomically(path: Path, value: dict, check_existing) -> None:
+    """Replace a JSON file in one step; check_existing(path) refuses to overwrite a damaged one."""
     from .test_launcher_core import _transaction_lock
     with _transaction_lock(path):
         if path.exists():
-            load_preferences(path, {})  # Never silently overwrite corrupted preferences.
-        payload = (json.dumps(validated, indent=2) + "\n").encode("utf-8")
+            check_existing(path)  # Never silently overwrite corrupted preferences.
+        payload = (json.dumps(value, indent=2) + "\n").encode("utf-8")
         path.parent.mkdir(parents=True, exist_ok=True)
         temporary = None
         try:
@@ -402,3 +410,81 @@ def save_preferences(path: Path, prefs: dict) -> None:
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
+
+
+def save_preferences(path: Path, prefs: dict) -> None:
+    _write_atomically(path, _validated_preferences(prefs), lambda existing: load_preferences(existing, {}))
+
+
+# ----- Settings per game -----------------------------------------------------------------------
+#
+# The preferences file above keeps the schema every launcher since v1.0 reads: one set of values,
+# those of the game in its game_dir. Each game's own values live in a second file beside it, so an
+# older launcher (an older release, or an older branch of a source checkout) still starts and still
+# finds the settings of the game it would launch. Its changes are not lost either: the preferences
+# file wins for its game whenever it no longer matches what this launcher wrote there.
+
+GAME_SETTINGS_NAME = ".user-launcher-games.json"
+
+
+def game_settings_path(preferences_path: Path) -> Path:
+    return Path(preferences_path).with_name(GAME_SETTINGS_NAME)
+
+
+def _validated_game_settings(data: dict) -> dict:
+    # game and game_dir: the game whose values were last written to the preferences file, and the
+    # game_dir written with them. values: every game's settings by game key.
+    if not isinstance(data, dict) or data.keys() != {"version", "game", "game_dir", "values"}:
+        raise ValueError("Invalid launcher game settings fields")
+    if type(data["version"]) is not int or data["version"] != 1:
+        raise ValueError("Unsupported launcher game settings version")
+    if not isinstance(data["game"], str) or not data["game"] or not isinstance(data["game_dir"], str):
+        raise ValueError("Invalid launcher game settings owner")
+    values = data["values"]
+    if not isinstance(values, dict) or not values or not all(isinstance(key, str) and key for key in values):
+        raise ValueError("Invalid launcher game settings values")
+    result = {}
+    for key, game_values in values.items():
+        try:
+            result[key] = validate_settings(game_values)
+        except ValueError as error:
+            raise ValueError(f"{key}: {error}") from error
+    return {**data, "values": result}
+
+
+def load_game_settings(path: Path, prefs: dict, from_file: bool = True) -> dict[str, dict[str, str]]:
+    """Every known game's settings, given the preferences already loaded from beside them.
+
+    Without the file (a new player, or the first start after the single shared settings) each
+    game starts from the preferences' values: recommended ones for a new player, everyone's own
+    for an update. A game added later starts from them as well, and a game the file names that
+    this launcher does not know is kept as it is. from_file is False when the preferences are
+    the defaults of a missing file: they then override no game's saved values.
+    """
+    from . import games
+    stored, owner = {}, None
+    if path.exists():
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(data, dict) and isinstance(data.get("values"), dict):
+                data = {**data, "values": {key: _upgraded_values(values) for key, values in data["values"].items()}}
+            data = _validated_game_settings(data)
+        except (OSError, UnicodeError, ValueError) as error:
+            raise ValueError(f"Cannot read launcher game settings {path}: {error}. "
+                             "The file was not changed.") from error
+        stored = data["values"]
+        # A game_dir changed since it was written is told apart by its folder.
+        owner = data["game"] if data["game_dir"] == prefs["game_dir"] else None
+    owner = owner or games.detect(Path(prefs["game_dir"])).key
+    result = {key: dict(values) for key, values in stored.items()}
+    for game in games.KNOWN:
+        result.setdefault(game.key, dict(prefs["values"]))
+    if from_file or not stored:
+        result[owner] = dict(prefs["values"])
+    return result
+
+
+def save_game_settings(path: Path, game: str, game_dir: str, values: dict[str, dict[str, str]]) -> None:
+    validated = _validated_game_settings({"version": 1, "game": game, "game_dir": game_dir, "values": values})
+    _write_atomically(path, validated, lambda existing: load_game_settings(
+        existing, {"game_dir": game_dir, "values": validated["values"][game]}))

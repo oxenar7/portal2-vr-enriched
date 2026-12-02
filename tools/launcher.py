@@ -1,6 +1,7 @@
 """User-facing Portal 2 VR Enriched launcher; deployment uses the shared backup installer."""
 
 from pathlib import Path
+import hashlib
 import os
 import subprocess
 import sys
@@ -33,7 +34,12 @@ BG, CARD, FIELD, LINE, EDGE = "#14181f", "#1b2029", "#10141a", "#2b323d", "#3a42
 TEXT, MUTED, BLUE, ORANGE, TINT = "#f1f3f6", "#8d96a5", "#4aa8ee", "#ff9a3c", "#17324a"
 # Layout in 96-DPI pixels; Launcher.px scales them to the monitor.
 WINDOW, MIN_SIZE, MARGIN, PAGES_TOP, FOOTER = (700, 624), (640, 544), 24, 150, 92
-PAGES = ("Games", "Settings", "Help")
+# The game picker starts right under the header; its footer holds the credits and Ko-fi.
+PICKER_TOP, PICKER_FOOTER = 104, 134
+# "Games" is the picker; the tabs are the pages of the game opened from it.
+PAGES = ("Games", "Setup", "Settings", "Help")
+TABS = PAGES[1:]
+CREDITS = "Unofficial fan project, built on Gistix/portal2vr and mmadej20/portal2vr-ultimate"
 # Settings are saved this long after the last change, so typing a number writes once.
 SAVE_DELAY_MS = 400
 # Settings whose value shows or hides other rows.
@@ -356,15 +362,26 @@ class Page:
 
 
 class Launcher:
+    """Two screens: a picker with one card per game, and the page of the game picked there.
+
+    Every game keeps its own settings (settings.load_game_settings). The page's settings rows
+    show the open game's values; Play in VR installs them in that game and starts it.
+    """
+
     def __init__(self, root: tk.Tk, repo: Path = REPO,
                  preferences_path: Path = PREFERENCES_PATH,
-                 install_state_path: Path = INSTALL_STATE_PATH, find_paths=None, check_updates=False):
+                 install_state_path: Path = INSTALL_STATE_PATH, find_paths=None, check_updates=False,
+                 game_settings_path: Path | None = None):
         self.root, self.repo = root, repo
-        self.update_release = self.update_button = self.version = None
+        self.update_release = self.update_button = None
+        self.version = update.current_version(repo)
         self._updating = False
         self.preferences_path, self.install_state_path = preferences_path, install_state_path
+        self.game_settings_path = Path(game_settings_path or settings.game_settings_path(preferences_path))
         legacy = core.load_state(install_state_path)
         prefs = settings.load_preferences(preferences_path, legacy)
+        self.game_values = settings.load_game_settings(self.game_settings_path, prefs,
+                                                       from_file=Path(preferences_path).exists())
         # Missing or stale paths are filled in from Steam's own records. They count as the
         # saved paths, so a first start writes nothing; the next save stores them.
         found = ""
@@ -380,17 +397,25 @@ class Launcher:
                 found = f"Found {' and '.join(names)} automatically."
         self.game_var = tk.StringVar(root, prefs["game_dir"])
         self.steam_var = tk.StringVar(root, prefs["steam_exe"])
+        # The game in game_dir: the preferences file carries its values for older launchers.
+        self.shared = games.detect(Path(prefs["game_dir"]))
+        # The game whose page is open, or was last; the picker shows first either way.
+        self.selected = self.shared
         self.folders = self._find_folders(prefs)
         self.taken = {key: dict(values) for key, values in prefs.get("ingame_taken", {}).items()}
-        self.import_note = ""
-        self.installed = self._read_installed()
-        self.vars = {key: tk.StringVar(root, value) for key, value in prefs["values"].items()}
+        self.ingame, self.import_note = {}, ""
+        self._sources = None
+        self.install_info = self._read_installs()
+        self.installed = self.install_info[self.selected.key][0]
+        values = self.game_values[self.selected.key]
+        self.vars = {item.key: tk.StringVar(root, values[item.key]) for item in settings.SETTINGS}
         self.advanced_var = tk.StringVar(root, "0")
         self.status_var = tk.StringVar(root, found)
         self.status_error = self._next_error = False
-        self.invalid, self.ingame, self.logos, self._save_job, self._announce = False, {}, {}, None, False
+        self.invalid, self.logos, self._save_job, self._announce = False, {}, None, False
+        self.subtitle = None
         self._quiet = True  # No autosave or linked changes while the window is built.
-        self.saved = self.preferences()
+        self.saved = self._snapshot()
         self.root.title("Portal 2 VR Enriched Launcher")
         self.scale = max(1.0, root.winfo_fpixels("1i") / 96)
         # Fixed size: nothing here needs to grow, and small screens get a smaller
@@ -417,8 +442,8 @@ class Launcher:
         self.advanced_var.trace_add("write", lambda *_: self.pages["Settings"].relayout())
         self.status_var.trace_add("write", self._status_changed)
         self._quiet = False
-        # Options > VR changes made in the game become the launcher's settings.
-        if self._import_ingame():
+        # Options > VR changes made in each game become that game's settings.
+        if self._import_all():
             self.save(announce=False)
         self._changed()
         self.root.protocol("WM_DELETE_WINDOW", self.close)
@@ -437,12 +462,14 @@ class Launcher:
     def _fonts(self):
         body, strong = "Segoe UI", "Segoe UI Semibold"
         spec = {"title": (strong, 20), "subtitle": (body, 13), "tab": (strong, 14), "card": (strong, 15),
-                "detail": (body, 13), "button": (strong, 13), "link": (body, 13), "group": (strong, 13),
-                "row": (body, 14), "help": (body, 12), "entry": (body, 13), "status": (body, 12),
+                "heading": (strong, 18), "detail": (body, 13), "button": (strong, 13), "link": (body, 13),
+                "group": (strong, 13), "row": (body, 14), "help": (body, 12), "entry": (body, 13),
+                "status": (body, 12), "badge": (strong, 12), "chevron": (body, 24),
                 "check": ("Segoe UI Symbol", 15), "caption": ("Segoe MDL2 Assets", 10)}
         self.fonts = {name: tkfont.Font(self.root, family=family, size=-self.px(size))
                       for name, (family, size) in spec.items()}
         self.fonts["link_hover"] = tkfont.Font(self.root, family=body, size=-self.px(13), underline=True)
+        self.fonts["credit"] = tkfont.Font(self.root, family=body, size=-self.px(12), slant="italic")
 
     def _theme(self):
         px = self.px
@@ -480,24 +507,30 @@ class Launcher:
         self.logo = tk.PhotoImage(master=self.root, file=str(art.ASSETS / f"launcher_logo_{logo}.png"))
         self.canvas = tk.Canvas(self.root, bg=BG, bd=0, highlightthickness=0, width=width, height=height)
         self.canvas.pack(fill="both", expand=True)
-        for name in PAGES:
+        for name in TABS:
             tag = f"tab:{name}"
             self.canvas.tag_bind(tag, "<Enter>", lambda _, name=name: self._hover_tab(name))
             self.canvas.tag_bind(tag, "<Leave>", lambda _: self._hover_tab(None))
             self.canvas.tag_bind(tag, "<ButtonRelease-1>", lambda _, name=name: self.show_page(name))
         self.pages = {name: Page(self) for name in PAGES}
         self._build_games(self.pages["Games"])
+        self._build_setup(self.pages["Setup"])
         self._build_settings(self.pages["Settings"])
         self._build_help(self.pages["Help"])
         self.canvas.tag_bind("drag", "<ButtonPress-1>", self._drag_start)
         self.canvas.tag_bind("drag", "<B1-Motion>", self._drag)
         self.minimize_button = CaptionButton(self, "", self.minimize, "#252c37")
         self.close_button = CaptionButton(self, "", self.close, "#c42b1c")
-        self.launch_button = CanvasButton(self, self.canvas, "Play in VR", self.launch, "primary")
+        self.back_button = CanvasButton(self, self.canvas, "‹  Games", self.show_games, group="screen:game")
+        self.launch_button = CanvasButton(self, self.canvas, "Play in VR", self.launch, "primary", group="screen:game")
         self.reset_button = CanvasButton(self, self.canvas, "Restore recommended", self.reset_recommended,
                                          group="footer:Settings")
+        self.copy_button = CanvasButton(self, self.canvas, "Copy to all games", self.copy_to_all_games,
+                                        group="footer:Settings")
         self.advanced_toggle = Toggle(self, self.canvas, self.advanced_var, ("0", "1"), BG, "footer:Settings")
         self.canvas.tag_bind("advanced_label", "<ButtonRelease-1>", lambda _: self.advanced_toggle.flip())
+        self.kofi_button = CanvasButton(self, self.canvas, "Support the mod on Ko-fi", lambda: self.open_url(KOFI_URL),
+                                        group="footer:Games")
         self.canvas.bind("<Configure>", lambda event: self._relayout(event.width, event.height))
         # A save still waiting when the window goes would run against a destroyed window.
         self.canvas.bind("<Destroy>", lambda _: self._cancel_save(), add="+")
@@ -515,33 +548,61 @@ class Launcher:
         c.create_image(0, 0, anchor="nw", image=self.strip, tags=drag)
         self.close_button.draw(width - self.close_button.width(), px(2))
         self.minimize_button.draw(width - 2 * self.close_button.width(), px(2))
-        c.create_image(margin + px(22), px(64), image=self.logo, tags=drag)
+        # The picker's header names the mod; a game's page names the game.
+        picker = (*drag, "screen:games")
+        c.create_image(margin + px(22), px(64), image=self.logo, tags=picker)
         c.create_text(margin + px(56), px(41), text="Portal 2 VR Enriched", anchor="nw", font=self.fonts["title"],
-                      fill=TEXT, tags=drag)
-        self.subtitle = c.create_text(margin + px(56), px(68), anchor="nw", font=self.fonts["subtitle"], tags=drag)
+                      fill=TEXT, tags=picker)
+        c.create_text(margin + px(56), px(68), anchor="nw", font=self.fonts["subtitle"], fill=MUTED, tags=picker,
+                      text=f"Version {self.version[1:]}" if self.version else "Running from the source folder")
+        self.back_button.draw(margin, px(47))
         launch_width = self.launch_button.width() + px(16)
         self.launch_button.draw(width - margin - launch_width, px(47), launch_width)
+        self._draw_game_header()
         self._draw_update()
         self._draw_tabs(margin, px(100))
         self._draw_footer()
         for name, page in self.pages.items():
-            # Only Settings has footer controls; the other pages reach down to the status line.
-            bottom = height - px(FOOTER if name == "Settings" else FOOTER - 36)
-            page.place((margin, px(PAGES_TOP), width - margin, bottom), name == self.current)
+            # Only Settings has footer controls; Setup and Help reach down to the status line.
+            top = px(PICKER_TOP if name == "Games" else PAGES_TOP)
+            bottom = height - px(PICKER_FOOTER if name == "Games" else FOOTER if name == "Settings" else FOOTER - 36)
+            page.place((margin, top, width - margin, bottom), name == self.current)
+        self._show_screen()
+
+    def _draw_game_header(self):
+        """Back to the picker, the open game's logo, name and state, and Play in VR."""
+        c, px = self.canvas, self.px
+        c.delete("gamehead")
+        if not self.size:
+            return
+        tags = ("layout", "drag", "screen:game", "gamehead")
+        state = "hidden" if self.current == "Games" else "normal"
+        x = self.back_button.box[2] + px(14)
+        logo = self._logo(self.selected, px(76), px(38))
+        if logo:
+            c.create_image(x, px(41), anchor="nw", image=self.box((px(84), px(46)), px(8), FIELD), tags=tags,
+                           state=state)
+            c.create_image(x + px(42), px(64), image=logo, tags=tags, state=state)
+            x += px(98)
+        right = self.launch_button.box[0] - px(16)
+        c.create_text(x, px(39), text=self._elide(self.selected.name, "title", right - x), anchor="nw",
+                      font=self.fonts["title"], fill=TEXT, tags=tags, state=state)
+        self.subtitle = c.create_text(x, px(68), anchor="nw", font=self.fonts["subtitle"], tags=tags, state=state)
         self._paint_header()
 
     def _draw_tabs(self, x, y):
         c, px, height, pad = self.canvas, self.px, self.px(38), self.px(4)
-        widths = [self.fonts["tab"].measure(name) + px(36) for name in PAGES]
-        c.create_image(x, y, anchor="nw", image=self.box((sum(widths) + 2 * pad, height), px(10), BG, LINE), tags="layout")
+        tags = ("layout", "screen:game")
+        widths = [self.fonts["tab"].measure(name) + px(36) for name in TABS]
+        c.create_image(x, y, anchor="nw", image=self.box((sum(widths) + 2 * pad, height), px(10), BG, LINE), tags=tags)
         boxes, cursor = {}, x + pad
-        for name, width in zip(PAGES, widths):
+        for name, width in zip(TABS, widths):
             boxes[name] = (cursor, y + pad, cursor + width, y + height - pad)
-            c.create_rectangle(*boxes[name], fill=BG, outline="", tags=("layout", f"tab:{name}"))
+            c.create_rectangle(*boxes[name], fill=BG, outline="", tags=(*tags, f"tab:{name}"))
             cursor += width
-        self.tab_pill = c.create_image(0, 0, anchor="nw", tags="layout")
+        self.tab_pill = c.create_image(0, 0, anchor="nw", tags=tags)
         self.tabs = {name: (box, c.create_text((box[0] + box[2]) // 2, (box[1] + box[3]) // 2, text=name,
-                                               font=self.fonts["tab"], tags=("layout", f"tab:{name}")))
+                                               font=self.fonts["tab"], tags=(*tags, f"tab:{name}")))
                      for name, box in boxes.items()}
         self._paint_tabs()
 
@@ -580,12 +641,37 @@ class Launcher:
                 button._set("normal")
         self.canvas.configure(cursor="")
         self._paint_tabs()
-        self._show_footer()
+        self._show_screen()
+
+    def show_games(self):
+        """Back to the picker. An invalid value left on the game's page goes back first."""
+        self._settle()
+        self.pages["Games"].relayout()
+        self.show_page("Games")
+
+    def show_game(self, game):
+        """Open a game's page: its folder, install and settings; Play in VR starts it."""
+        self.pages["Games"].canvas.configure(cursor="")
+        folder, note = self.folders.get(game.key, ""), ""
+        if not self._holds(folder, game):
+            folder = self._lookup(game)
+            if folder:
+                self.folders[game.key] = folder
+                note = f"Found {game.name} in your Steam library."
+        self.import_note = ""
+        self._select(game)
+        self.show_page("Setup")
+        if not folder:
+            note = f"{game.name} was not found in your Steam libraries. Install it from Steam, or use Locate folder."
+        note = " ".join(filter(None, (note, self.import_note)))
+        if note:
+            self.status_var.set(note)
 
     def _draw_footer(self):
         c, px, (width, height) = self.canvas, self.px, self.size
         y = height - px(FOOTER) + px(12)
         self.reset_button.draw(px(MARGIN), y)
+        self.copy_button.draw(px(MARGIN) + self.reset_button.width() + px(8), y)
         toggle = self.advanced_toggle
         x = width - px(MARGIN) - toggle.width
         toggle.draw(x, y + (px(34) - toggle.height) // 2)
@@ -594,12 +680,20 @@ class Launcher:
         # The label's whole box flips the switch, not only its glyphs.
         c.tag_lower(c.create_rectangle(*c.bbox(label), fill=BG, outline="",
                                        tags=("layout", "footer:Settings", "advanced_label")))
-        self._show_footer()
+        # The picker ends with the credits and the Ko-fi link, above the status line.
+        c.create_text(width // 2, height - px(124), text=CREDITS, anchor="n", font=self.fonts["credit"], fill=MUTED,
+                      width=width - 2 * px(MARGIN), justify="center", tags=("layout", "footer:Games"))
+        kofi = self.kofi_button.width() + px(16)
+        self.kofi_button.draw((width - kofi) // 2, height - px(96), kofi)
         self._draw_status()
 
-    def _show_footer(self):
+    def _show_screen(self):
+        """Show the header, tabs and footer of the current page; hide the others'."""
+        c, picker = self.canvas, self.current == "Games"
         for name in PAGES:
-            self.canvas.itemconfigure(f"footer:{name}", state="normal" if name == self.current else "hidden")
+            c.itemconfigure(f"footer:{name}", state="normal" if name == self.current else "hidden")
+        c.itemconfigure("screen:games", state="normal" if picker else "hidden")
+        c.itemconfigure("screen:game", state="hidden" if picker else "normal")
 
     def _status_changed(self, *_):
         self.status_error, self._next_error = self._next_error, False
@@ -622,13 +716,16 @@ class Launcher:
             c.itemconfigure(item, text=full[:length].rstrip() + "…")
 
     def _paint_header(self):
-        game = self._game()
+        if self.subtitle is None:
+            return
+        installed, current = self.install_info.get(self.selected.key, (False, True))
         game_found, steam_found = self._paths_found()
         text, color = ("A setting needs attention", ORANGE) if self.invalid else \
-            (f"{game.name} not found: choose its folder", ORANGE) if not game_found else \
+            ("Not found on this PC: choose its folder", ORANGE) if not game_found else \
             ("Steam not found: choose steam.exe", ORANGE) if not steam_found else \
-            (f"{game.name}  •  Ready to play", MUTED) if self.installed else \
-            (f"{game.name}  •  The mod installs when you play", MUTED)
+            ("Ready to play  •  Play in VR updates the mod", MUTED) if installed and not current else \
+            ("Ready to play", MUTED) if installed else \
+            ("The mod installs when you play", MUTED)
         self.canvas.itemconfigure(self.subtitle, text=text, fill=color)
 
     # ----- Drawing helpers ------------------------------------------------------------------
@@ -648,14 +745,11 @@ class Launcher:
                                   fill=fill, tags=("layout", "row", *tags))
         return canvas.bbox(item)[3]
 
-    def _card(self, canvas, top, bottom, width, outline=LINE, tags=()):
+    def _card(self, canvas, top, bottom, width, outline=LINE, tags=(), fill=CARD):
         item = canvas.create_image(0, top, anchor="nw", tags=("layout", *tags),
-                                   image=self.box((width, bottom - top), self.px(10), CARD, outline))
+                                   image=self.box((width, bottom - top), self.px(10), fill, outline))
         canvas.tag_lower(item)
         return item
-
-    def _heading(self, canvas, y, text):
-        return self._text(canvas, self.px(2), y, self.px(400), text, "group", BLUE) + self.px(8)
 
     def _mark(self, canvas, x, y, state, tags=()):
         """Round status mark: blue check when ready, orange when it needs the user, empty otherwise."""
@@ -689,21 +783,10 @@ class Launcher:
         self._card(canvas, y, bottom, width)
         return bottom + px(10)
 
-    # ----- Games page -----------------------------------------------------------------------
+    # ----- Game picker ----------------------------------------------------------------------
 
     def _build_games(self, page):
         c = page.canvas
-        # The selected game's actions; its card draws them.
-        self.install_button = CanvasButton(self, c, "Install mod", self.apply, surface=CARD)
-        self.open_button = CanvasButton(self, c, "Open folder", self.open_game, surface=CARD)
-        self.change_button = CanvasButton(self, c, "Change folder", lambda: self.browse_game(self._game()), surface=CARD)
-        self.restore_button = CanvasButton(self, c, "Restore original files", self.restore, "link", CARD)
-        # A game that is not installed offers where to get it.
-        self.missing_buttons = {game.key: (
-            CanvasButton(self, c, "Get it on Steam", lambda game=game: self.open_store(game), surface=CARD),
-            CanvasButton(self, c, "Locate folder", lambda game=game: self.browse_game(game), surface=CARD))
-            for game in games.KNOWN}
-        self.steam_actions = (CanvasButton(self, c, "Change", self.browse_steam, surface=CARD),)
         for game in games.KNOWN:
             tag = f"card:{game.key}"
             c.tag_bind(tag, "<Enter>", lambda _, game=game: self._hover_card(game, True))
@@ -715,89 +798,137 @@ class Launcher:
         c = page.canvas
         c.delete("layout")
         self.card_items = {}
-        y = self._heading(c, 0, "Choose a game")
-        current = self._game()
-        for game in games.listed(current):
-            y = self._game_card(c, y, width, game, game == current)
-        steam_found = self._paths_found()[1]
-        return self._setup_card(c, y, width, "ok" if steam_found else "warn", "Steam",
-                                str(Path(self.steam_var.get())) if steam_found else
-                                "Choose steam.exe from your Steam folder.", self.steam_actions, path=steam_found)
+        y = self._text(c, self.px(2), 0, width, "Choose a game", "heading", TEXT) + self.px(12)
+        for game in games.listed(self.shared):
+            y = self._game_card(c, y, width, game)
+        return y
 
-    def _game_card(self, c, y, width, game, selected):
+    def _game_card(self, c, y, width, game):
+        """Art, name, state and the mod's badge; a click opens the game's page."""
         px, pad = self.px, self.px(14)
-        folder = self.folders.get(game.key, "")
-        found = self._holds(folder, game)
-        installed = found and (self.installed if selected else self._read_installed(game))
+        found = self._holds(self.folders.get(game.key, ""), game)
+        installed, current = self.install_info.get(game.key, (False, True))
         tag = f"card:{game.key}"
+        tags = ("layout", tag)
         art_size = (px(150), px(72))
         art_x, art_y = pad, y + pad
-        c.create_image(art_x, art_y, anchor="nw", image=self.box(art_size, px(8), FIELD, FIELD, CARD),
-                       tags=("layout", tag))
+        c.create_image(art_x, art_y, anchor="nw", image=self.box(art_size, px(8), FIELD, FIELD, CARD), tags=tags)
         logo = self._logo(game, art_size[0] - px(16), art_size[1] - px(12))
         center = (art_x + art_size[0] // 2, art_y + art_size[1] // 2)
         if logo:
-            c.create_image(*center, image=logo, tags=("layout", tag))
+            c.create_image(*center, image=logo, tags=tags)
         else:
             c.create_text(*center, text=game.name, width=art_size[0] - px(16), justify="center",
-                          font=self.fonts["card"], fill=TEXT, tags=("layout", tag))
+                          font=self.fonts["card"], fill=TEXT, tags=tags)
+        middle = art_y + art_size[1] // 2
+        right = width - pad - px(6)
+        c.create_text(right, middle, text="›", anchor="e", font=self.fonts["chevron"], fill=MUTED, tags=tags)
+        right -= px(30)
+        # One package installs every game, so its version shows once, in the picker's header.
+        badge = "Installed" if installed else "Not installed" if found else ""
+        if badge:
+            fill, outline, color = (TINT, "#27557c", BLUE) if installed else (CARD, EDGE, MUTED)
+            text = ("✓  " if installed else "") + badge
+            size = (self.fonts["badge"].measure(text) + px(26), px(30))
+            x = right - size[0]
+            c.create_image(x, middle - size[1] // 2, anchor="nw", tags=tags,
+                           image=self.box(size, px(8), fill, outline, CARD))
+            c.create_text(x + size[0] // 2, middle, text=text, font=self.fonts["badge"], fill=color, tags=tags)
+            right = x - px(14)
         text_x = art_x + art_size[0] + px(16)
-        missing = self.missing_buttons[game.key]
-        right = width - pad - (px(44) if found else sum(button.width() + px(8) for button in missing))
-        title = c.create_text(text_x, art_y, text=game.name, anchor="nw", font=self.fonts["card"], fill=TEXT,
-                              tags=("layout", tag))
-        bottom = self._text(c, text_x, c.bbox(title)[3] + px(1), right, game.blurb, "detail", MUTED, (tag,))
-        status, color = ("Mod installed", BLUE) if installed else ("Mod not installed yet", MUTED) if found else \
-            ("Not installed on this PC", ORANGE)
-        status_item = c.create_text(text_x, bottom + px(3), text=status, anchor="nw", font=self.fonts["detail"],
-                                    fill=color, tags=("layout", tag))
-        if selected and found:
-            # Where it is, after the status.
-            x = c.bbox(status_item)[2] + px(8)
-            c.create_text(x, bottom + px(3), anchor="nw", font=self.fonts["detail"], fill=MUTED, tags=("layout", tag),
-                          text=self._elide("•  " + str(Path(folder)), "detail", right - x))
-        bottom = max(art_y + art_size[1], c.bbox(status_item)[3])
-        if found:
-            self._mark(c, width - pad - px(28), art_y + (art_size[1] - px(28)) // 2, "ok" if selected else "idle", (tag,))
+        title = c.create_text(text_x, art_y + px(8), text=game.name, anchor="nw", font=self.fonts["card"], fill=TEXT,
+                              tags=tags)
+        line = c.bbox(title)[3] + px(3)
+        if found and self.update_release:
+            new = c.create_text(text_x, line, text="New:", anchor="nw", font=self.fonts["badge"], fill=ORANGE,
+                                tags=tags)
+            c.create_text(c.bbox(new)[2] + px(5), line, text=f"Update {self.update_release['version']}", anchor="nw",
+                          font=self.fonts["detail"], fill=MUTED, tags=tags)
         else:
-            x = width - pad
-            for button in reversed(missing):
-                x -= button.width()
-                button.draw(x, art_y + (art_size[1] - button.height) // 2)
-                x -= px(8)
-        if selected and found:
-            row = bottom + px(12)
-            self.install_button.text = "Apply settings" if installed else "Install mod"
-            x = text_x
-            for button in (self.install_button, self.open_button, self.change_button):
-                button.draw(x, row)
-                x += button.width() + px(8)
-            if installed:
-                self.restore_button.draw(width - pad - self.restore_button.width(), row)
-            bottom = row + self.install_button.height
-        bottom += pad
-        outline = BLUE if selected and found else LINE
-        self.card_items[game.key] = (self._card(c, y, bottom, width, outline, (tag,)), (width, bottom - y), outline)
+            status, color = ("Not found on this PC", MUTED) if not found else \
+                ("Play in VR updates the mod files", ORANGE) if installed and not current else (game.blurb, MUTED)
+            self._text(c, text_x, line, right, status, "detail", color, (tag,))
+        bottom = art_y + art_size[1] + pad
+        self.card_items[game.key] = (self._card(c, y, bottom, width, LINE, (tag,)), (width, bottom - y))
         return bottom + px(10)
 
     def _hover_card(self, game, hover):
-        item, size, outline = self.card_items.get(game.key, (None, None, None))
-        if item is None or outline == BLUE or not self._holds(self.folders.get(game.key, ""), game):
+        item, size = self.card_items.get(game.key, (None, None))
+        if item is None:
             return
         page = self.pages["Games"]
-        page.canvas.itemconfigure(item, image=self.box(size, self.px(10), CARD, "#4b5565" if hover else outline))
+        page.canvas.itemconfigure(item, image=self.box(size, self.px(10), CARD, "#4b5565" if hover else LINE))
         page.canvas.configure(cursor="hand2" if hover else "")
 
     def _card_clicked(self, game):
-        if self._holds(self.folders.get(game.key, ""), game) and game != self._game():
-            self.pages["Games"].canvas.configure(cursor="")
-            self.select_game(game)
+        self.show_game(game)
 
     def _logo(self, game, width, height):
         key = (game.key, width, height)
         if key not in self.logos:
             self.logos[key] = steam_logo(self.root, Path(self.steam_var.get().strip()), game.app_id, width, height)
         return self.logos[key]
+
+    # ----- Setup page -----------------------------------------------------------------------
+
+    def _build_setup(self, page):
+        c = page.canvas
+        self.update_link = CanvasButton(self, c, "Update  ›", self.install_update, "link_accent", "#2a2116")
+        self.open_button = CanvasButton(self, c, "Open", self.open_game, surface=CARD)
+        self.change_button = CanvasButton(self, c, "Change", lambda: self.browse_game(self.selected), surface=CARD)
+        # A game that is not installed offers where to get it.
+        self.missing_buttons = (
+            CanvasButton(self, c, "Get it on Steam", lambda: self.open_store(self.selected), surface=CARD),
+            CanvasButton(self, c, "Locate folder", lambda: self.browse_game(self.selected), surface=CARD))
+        self.steam_actions = (CanvasButton(self, c, "Change", self.browse_steam, surface=CARD),)
+        self.install_button = CanvasButton(self, c, "Install mod", self.apply, surface=CARD)
+        self.restore_button = CanvasButton(self, c, "Restore original files", self.restore, "link", CARD)
+        page.layout = self._layout_setup
+
+    def _layout_setup(self, page, width):
+        c, px, game = page.canvas, self.px, self.selected
+        c.delete("layout")
+        y = self._update_banner(c, 0, width) if self.update_release else 0
+        folder = self.folders.get(game.key, "")
+        found = self._holds(folder, game)
+        if found:
+            y = self._setup_card(c, y, width, "ok", game.name, str(Path(folder)), (self.open_button, self.change_button),
+                                 path=True)
+        else:
+            y = self._setup_card(c, y, width, "warn", f"Find {game.name}",
+                                 "Not found on this PC. Install it from Steam, or locate its folder.",
+                                 self.missing_buttons)
+        steam_found = self._paths_found()[1]
+        y = self._setup_card(c, y, width, "ok" if steam_found else "warn", "Steam",
+                             str(Path(self.steam_var.get())) if steam_found else
+                             "Choose steam.exe from your Steam folder.", self.steam_actions, path=steam_found)
+        installed, current = self.install_info.get(game.key, (False, True))
+        if installed:
+            self.install_button.text = "Apply settings"
+            detail = "Installed.  " + ("Play in VR updates its files to this launcher's version." if not current
+                                       else "Settings apply the next time you play.")
+            return self._setup_card(c, y, width, "ok" if current else "warn", "Portal 2 VR Enriched", detail,
+                                    (self.restore_button, self.install_button))
+        self.install_button.text = "Install mod"
+        if found:
+            return self._setup_card(c, y, width, "idle", "Portal 2 VR Enriched",
+                                    "Not installed yet. Play in VR installs it; the original files are backed up first.",
+                                    (self.install_button,))
+        return self._setup_card(c, y, width, "idle", "Portal 2 VR Enriched", "Installs once the game is found.")
+
+    def _update_banner(self, c, y, width):
+        """The newer release the update check found, as a strip above the setup steps."""
+        px, pad = self.px, self.px(16)
+        bottom = y + px(48)
+        middle = (y + bottom) // 2
+        new = c.create_text(pad, middle, text="New", anchor="w", font=self.fonts["badge"], fill=ORANGE, tags="layout")
+        x = c.bbox(new)[2] + px(12)
+        c.create_text(x, middle, anchor="w", font=self.fonts["card"], fill=TEXT, tags="layout",
+                      text=f"Portal 2 VR Enriched {self.update_release['version']}")
+        self.update_link.text = "Updating…" if self._updating else "Update  ›"
+        self.update_link.draw(width - pad - self.update_link.width(), middle - self.update_link.height // 2)
+        self._card(c, y, bottom, width, "#6b4a23", fill="#2a2116")
+        return bottom + px(10)
 
     # ----- Settings page --------------------------------------------------------------------
 
@@ -840,8 +971,10 @@ class Launcher:
         c.delete("layout")
         values = {key: var.get() for key, var in self.vars.items()}
         advanced = self.advanced_var.get() == "1"
-        pad, y, top, group = px(16), 0, None, None
+        pad, top, group = px(16), None, None
         right, text_right = width - pad, width - pad - min(px(190), width // 3) - px(20)
+        y = self._text(c, px(2), 0, width, f"These settings are for {self.selected.name} only; each game keeps "
+                       "its own.", "help", MUTED) + px(12)
         for item, control in page.rows:
             if not settings.visible(item, values, advanced):
                 control.hide()
@@ -920,31 +1053,50 @@ class Launcher:
         c = page.canvas
         c.delete("layout")
         y = self._info_card(c, 0, width, "Something went wrong?",
-                            "The mod log says what happened; attach it to a bug report. Detailed log under "
-                            "Advanced settings adds more to it.", self.help_buttons)
+                            f"The mod log says what happened in {self.selected.name}; attach it to a bug report. "
+                            "Detailed log under Advanced settings adds more to it.", self.help_buttons)
         y = self._info_card(c, y, width, "Links", "", self.link_buttons, gap=28)
         return self._info_card(
             c, y, width, "About",
             "Unofficial fan project, not affiliated with Valve. Built on Gistix/portal2vr and "
             "mmadej20/portal2vr-ultimate. Needs a supported game for Windows, Steam and SteamVR.\n\n"
-            "Play in VR installs the mod with your settings and starts the game. Settings save as you change "
-            "them and apply the next time you play. Your original game files are backed up before the first "
-            "install; Restore original files on the Games page puts them back. Keep the launcher's tools "
-            "folder: it holds those backups.")
+            "Play in VR installs the mod with this game's settings and starts it. Settings save as you change "
+            "them, separately for each game, and apply the next time you play. Your original game files are "
+            "backed up before the first install; Restore original files on the Setup tab puts them back. Keep "
+            "the launcher's tools folder: it holds those backups and your settings.")
 
     # ----- Settings state -------------------------------------------------------------------
 
-    def preferences(self):
-        values = settings.user_values({key: var.get() for key, var in self.vars.items()})
+    def _snapshot(self):
+        """The preferences file and the game settings file as a save writes them now.
+
+        The open game's values come from its rows; a ValueError names the setting that is not valid.
+        """
+        selected = settings.validate_settings(settings.user_values(
+            {key: var.get() for key, var in self.vars.items()}))
+        values = {key: selected if key == self.selected.key else settings.validate_settings(settings.user_values(v))
+                  for key, v in self.game_values.items()}
         prefs = {"version": 1, "game_dir": self.game_var.get().strip(), "steam_exe": self.steam_var.get().strip(),
-                 "values": settings.validate_settings(values)}
+                 "values": values[self.shared.key]}
         folders = {key: path for key, path in self.folders.items() if path}
         if folders:
             prefs["game_dirs"] = folders
         taken = {key: dict(values) for key, values in self.taken.items() if values}
         if taken:
             prefs["ingame_taken"] = taken
-        return prefs
+        return prefs, {"version": 1, "game": self.shared.key, "game_dir": prefs["game_dir"], "values": values}
+
+    def preferences(self):
+        """The shared preferences file: the values of the game in game_dir, readable by older launchers."""
+        return self._snapshot()[0]
+
+    def _write(self, prefs, game_prefs):
+        # The preferences file goes first: should the second write fail, its values still win
+        # for their game at the next start (settings.load_game_settings).
+        settings.save_preferences(self.preferences_path, prefs)
+        settings.save_game_settings(self.game_settings_path, game_prefs["game"], game_prefs["game_dir"],
+                                    game_prefs["values"])
+        self.saved = (prefs, game_prefs)
 
     def _friendly(self, error):
         """A validation error in the words the Settings page uses."""
@@ -952,6 +1104,18 @@ class Launcher:
         key, sep, rest = text.partition(": ")
         item = settings.BY_KEY.get(key)
         return f"{item.label}: {rest}" if sep and item else text
+
+    def _show_values(self):
+        """Fill the rows with the open game's values, as nobody's change."""
+        quiet, self._quiet = self._quiet, True
+        try:
+            for key, value in self.game_values[self.selected.key].items():
+                if key in self.vars:
+                    self.vars[key].set(value)
+        finally:
+            self._quiet = quiet
+        self.invalid = False
+        self.pages["Settings"].relayout()
 
     def _setting_changed(self, key):
         if self._quiet:
@@ -961,13 +1125,14 @@ class Launcher:
         linked = settings.coupled_changes(values, key)
         for name, value in linked.items():
             self.vars[name].set(value)
+        self.game_values[self.selected.key] = {name: var.get() for name, var in self.vars.items()}
         if key in LAYOUT_KEYS or linked:
             self.pages["Settings"].relayout()
         self._changed()
 
     def _changed(self, *_):
         try:
-            prefs = self.preferences()
+            snapshot = self._snapshot()
             self.invalid = False
         except ValueError as error:
             # An earlier change waiting to be saved waits for this value to be fixed.
@@ -976,9 +1141,37 @@ class Launcher:
             self._next_error = True
             self.status_var.set(self._friendly(error))
         else:
-            if not self._quiet and prefs != self.saved:
+            if not self._quiet and snapshot != self.saved:
                 self._schedule_save()
         self._paint_header()
+
+    def _settle(self):
+        """Before the open game changes, values left invalid there go back to the saved ones, so
+        the other changes made on its page can still be saved."""
+        if not self.invalid:
+            return
+        game = self.selected
+        saved = self.saved[1]["values"].get(game.key) or settings.recommended_settings()
+        values, names = {key: var.get() for key, var in self.vars.items()}, []
+        for _ in range(len(values)):
+            try:
+                settings.validate_settings(settings.user_values(values))
+                break
+            except ValueError as error:
+                key = str(error).partition(":")[0]
+                if key in saved and values.get(key) != saved[key]:
+                    values[key] = saved[key]
+                    names.append(settings.BY_KEY[key].label)
+                else:
+                    values, names = dict(saved), []
+                    break
+        self.game_values[game.key] = values
+        self._show_values()
+        self._changed()
+        self._announce = False  # The message below says what happened; the save stays quiet.
+        self._next_error = True
+        self.status_var.set(f"{' and '.join(names) or 'Every setting'} in {game.name} went back to the saved "
+                            "value: the value entered was not valid.")
 
     def _cancel_save(self):
         if self._save_job:
@@ -1000,59 +1193,98 @@ class Launcher:
         messagebox.showerror("Portal 2 VR Enriched", str(error), parent=self.root)
 
     def save(self, announce=True):
-        """Write the settings to the launcher's own file now; game files do not change."""
+        """Write the settings to the launcher's own files now; game files do not change."""
         self._cancel_save()
+        self._announce = False
         try:
-            prefs = self.preferences()
-            settings.save_preferences(self.preferences_path, prefs)
-            self.saved = prefs
+            self._write(*self._snapshot())
             if announce:
-                self.status_var.set("Settings saved. They apply the next time you play.")
+                self.status_var.set(f"Settings saved for {self.selected.name}. They apply the next time you play it.")
             return True
         except (OSError, ValueError, RuntimeError) as error:
             self._error(error)
             return False
 
     def reset_recommended(self):
+        game = self.selected
         if not messagebox.askyesno("Restore recommended settings",
-                                   "Set every setting back to the recommended value?\n\n"
-                                   "Your games and Steam folder stay as they are.", parent=self.root):
+                                   f"Set every {game.name} setting back to the recommended value?\n\n"
+                                   "Other games keep their own settings, and the folders stay as they are.",
+                                   parent=self.root):
             return
-        for key, value in settings.recommended_settings().items():
-            self.vars[key].set(value)
+        self.game_values[game.key] = settings.recommended_settings()
+        self._show_values()
         self.save(announce=False)
-        self.status_var.set("Recommended settings restored and saved.")
+        self._changed()
+        self.status_var.set(f"Recommended settings restored for {game.name} and saved.")
 
-    def _import_ingame(self):
-        """Take the Options > VR changes made in the selected game since the launcher last looked.
+    def copy_to_all_games(self):
+        """Give every other game the open game's settings, after asking."""
+        game = self.selected
+        try:
+            values = self._snapshot()[1]["values"][game.key]
+        except ValueError as error:
+            self._error(f"{self._friendly(error)}. Fix it before copying the settings.")
+            return
+        names = [other.name for other in games.listed(self.shared) if other != game]
+        listed = ", ".join(names[:-1]) + " and " + names[-1] if len(names) > 1 else "".join(names)
+        if not messagebox.askyesno("Copy to all games",
+                                   f"Give {listed} the same settings as {game.name}?\n\nTheir own settings are "
+                                   "replaced, anti-aliasing and gun position included. Each game gets them the next "
+                                   "time you play it.", parent=self.root):
+            return
+        for key in self.game_values:
+            if key != game.key:
+                self.game_values[key] = dict(values)
+        if self.save(announce=False):
+            self.status_var.set(f"{game.name}'s settings copied to {listed} and saved.")
+
+    def _import_ingame(self, game):
+        """Take the Options > VR changes made in a game since the launcher last looked; returns how
+        many settings changed.
 
         The game keeps its file until the next install, so values already taken are remembered:
         a later change here must not be undone by the same old file at the next start.
-        Returns True when the settings or that record changed.
         """
-        game = self._game().key
-        self.ingame = settings.read_ingame_settings(Path(self.game_var.get().strip()))
-        before = self.taken.get(game, {})
-        fresh = {key: value for key, value in self.ingame.items() if before.get(key) != value}
-        current = {key: var.get() for key, var in self.vars.items()}
+        folder = self.folders.get(game.key, "")
+        if game == self.selected and self.invalid:
+            return 0  # Its values are being typed; the next look takes the file.
+        found = settings.read_ingame_settings(Path(folder)) if self._holds(folder, game) else {}
+        self.ingame[game.key] = found
+        before = self.taken.get(game.key, {})
+        fresh = {key: value for key, value in found.items() if before.get(key) != value}
+        current = self.game_values[game.key]
         merged = settings.merge_ingame_settings(current, fresh)
         changed = [key for key in merged if merged[key] != current[key]]
-        for key in changed:
-            self.vars[key].set(merged[key])
-        if self.ingame:
-            self.taken[game] = dict(self.ingame)
-        else:
-            self.taken.pop(game, None)
-        count = f"{len(changed)} setting{'s' if len(changed) > 1 else ''}"
-        self.import_note = f"Took {count} you changed in the game under Options > VR." if changed else ""
         if changed:
-            self.status_var.set(self.import_note)
-        self._announce = False  # The import note says it.
-        return bool(changed) or self.taken.get(game, {}) != before
+            self.game_values[game.key] = merged
+            if game == self.selected:
+                self._show_values()
+        if found:
+            self.taken[game.key] = dict(found)
+        else:
+            self.taken.pop(game.key, None)
+        return len(changed)
+
+    def _import_all(self):
+        """Take every found game's Options > VR changes; True when the settings or that record changed."""
+        before, notes = {key: dict(values) for key, values in self.taken.items()}, []
+        for game in games.KNOWN:
+            count = self._import_ingame(game)
+            if count:
+                notes.append((count, game.name))
+        if len(notes) == 1:
+            count, name = notes[0]
+            self.status_var.set(f"Took {count} setting{'s' if count > 1 else ''} you changed in {name} "
+                                "under Options > VR.")
+        elif notes:
+            self.status_var.set("Took the settings you changed under Options > VR: " +
+                                ", ".join(f"{count} in {name}" for count, name in notes) + ".")
+        return bool(notes) or self.taken != before
 
     def config_preview(self):
         template = (self.repo / "L4D2VR/config.txt").read_text(encoding="utf-8")
-        return core.apply_config_values(template, self.preferences()["values"])
+        return core.apply_config_values(template, self._snapshot()[1]["values"][self.selected.key])
 
     def show_preview(self):
         try:
@@ -1061,7 +1293,7 @@ class Launcher:
             self._error(error)
             return
         window = tk.Toplevel(self.root, bg=BG)
-        window.title("Config preview — not applied")
+        window.title(f"{self.selected.name} config preview — not applied")
         window.geometry(f"{self.px(930)}x{self.px(640)}")
         dark_title_bar(window)
         view = tk.Text(window, bg=FIELD, fg=TEXT, insertbackground=TEXT, selectbackground="#24557d",
@@ -1106,31 +1338,91 @@ class Launcher:
         return folders
 
     def _paths_found(self):
-        game, steam = Path(self.game_var.get()), Path(self.steam_var.get())
-        return (game / "portal2.exe").is_file(), steam.is_file() and steam.name.lower() == "steam.exe"
+        steam = Path(self.steam_var.get())
+        return (self._holds(self.folders.get(self.selected.key, ""), self.selected),
+                steam.is_file() and steam.name.lower() == "steam.exe")
 
     def _game(self):
-        return games.detect(Path(self.game_var.get().strip()))
+        return self.selected
 
     def _state_path(self, game=None):
         """Each game keeps its own install record and backups."""
-        return games.state_path(self.install_state_path, game or self._game())
+        return games.state_path(self.install_state_path, game or self.selected)
+
+    def _read_sources(self):
+        """The mod files this launcher installs, by target: digests, and the SteamVR manifest that
+        each game gets its own copy of. Its settings file is left out: it changes with them."""
+        sources = {}
+        for source, target in core.SOURCE_TO_TARGET:
+            if target == "VR/config.txt":
+                continue
+            try:
+                payload = (self.repo / source).read_bytes()
+            except OSError:
+                continue
+            sources[target] = payload if target == "VR/manifest.vrmanifest" else hashlib.sha256(payload).hexdigest()
+        return sources
+
+    def _read_install(self, game):
+        """(installed, current): whether the game has the mod, and whether its files are still the
+        ones this launcher installs (not after an update, until Play in VR installs it again)."""
+        try:
+            managed = core.load_state(self._state_path(game))["managed_files"]
+        except (OSError, ValueError, RuntimeError):
+            return False, True
+        if not managed:
+            return False, True
+        if self._sources is None:
+            self._sources = self._read_sources()
+        for target, source in self._sources.items():
+            if isinstance(source, bytes):
+                try:
+                    source = hashlib.sha256(core.manifest_for_game(source, game)).hexdigest()
+                except ValueError:
+                    continue
+            if target in managed and managed[target] != source:
+                return True, False
+        return True, True
+
+    def _read_installs(self):
+        self._sources = None  # The launcher's own files are read again, once.
+        return {game.key: self._read_install(game) for game in games.KNOWN}
 
     def _read_installed(self, game=None):
-        try:
-            return bool(core.load_state(self._state_path(game))["managed_files"])
-        except (OSError, ValueError, RuntimeError):
-            return False
+        return self._read_install(game or self.selected)[0]
 
     def _game_changed(self, *_):
+        """The selected folder changed: a game's page opened, a folder was chosen, or a test set it."""
         folder = self.game_var.get().strip()
+        game = games.detect(Path(folder))
         if folder:
-            self.folders[self._game().key] = folder
-        self.installed = self._read_installed()
+            self.folders[game.key] = folder
+        self.shared = game
+        self._select(game)
+
+    def _select(self, game):
+        """Make a game the one the pages show and Play in VR starts."""
+        if game != self.selected:
+            self._settle()
+            if self._save_job:
+                # A change still waiting is saved, and announced, under its own game; save() cancels the wait.
+                self.save(announce=self._announce)
+            self._announce = False
+            self.selected = game
+            self._show_values()
+        folder = self.folders.get(game.key, "")
+        if self._holds(folder, game) and folder != self.game_var.get().strip():
+            self.game_var.set(folder)  # Its trace comes back here for the same game.
+            return
         if not self._quiet:
-            self._import_ingame()
+            count = self._import_ingame(game)
+            if count:
+                self.import_note = (f"Took {count} setting{'s' if count > 1 else ''} you changed in "
+                                    f"{game.name} under Options > VR.")
+        self._refresh_install()
+        self._draw_game_header()
+        self.pages["Help"].relayout()
         self._changed()
-        self.pages["Games"].relayout()
 
     def _steam_changed(self, *_):
         self.logos.clear()
@@ -1138,34 +1430,21 @@ class Launcher:
             if not self._holds(self.folders.get(game.key, ""), game):
                 self.folders[game.key] = self._lookup(game) or self.folders.get(game.key, "")
         self._changed()
-        self.pages["Games"].relayout()
+        self._draw_game_header()
+        for name in ("Games", "Setup"):
+            self.pages[name].relayout()
 
     def _refresh_install(self):
-        self.installed = self._read_installed()
+        self.install_info = self._read_installs()
+        self.installed = self.install_info[self.selected.key][0]
         for button in (self.restore_button, self.install_button):
             button._set("normal")  # The action may move or remove it from under the pointer.
         self._paint_header()
-        self.pages["Games"].relayout()
-
-    def select_game(self, game):
-        """Make a game the one Play in VR starts, finding its folder in Steam when needed."""
-        folder = self.folders.get(game.key, "")
-        if not self._holds(folder, game):
-            folder = self._lookup(game)
-        if not folder:
-            self._error(FileNotFoundError(f"{game.name} was not found in your Steam libraries. "
-                                          "Install it from Steam, or use Locate folder."))
-            return
-        self.folders[game.key] = folder
-        self.import_note = ""
-        if folder != self.game_var.get():
-            self.game_var.set(folder)
-        self.status_var.set(" ".join(filter(None, (f"{game.name} selected.", (
-            "The mod is installed there." if self.installed else
-            "Play in VR installs the mod there; its original files are backed up first."), self.import_note))))
+        for name in ("Games", "Setup"):
+            self.pages[name].relayout()
 
     def browse_game(self, game=None):
-        game = game or self._game()
+        game = game or self.selected
         path = filedialog.askdirectory(parent=self.root, title=f"Select the {game.name} folder (it holds portal2.exe)",
                                        initialdir=self.folders.get(game.key) or self.game_var.get())
         if not path:
@@ -1178,7 +1457,7 @@ class Launcher:
         chosen = games.detect(folder)
         self.folders[chosen.key] = str(folder)
         self.game_var.set(str(folder))
-        lead = f"That folder holds {chosen.name}, which is now selected." if chosen != game else \
+        lead = f"That folder holds {chosen.name}, which is now open." if chosen != game else \
             f"{game.name} folder set."
         self.status_var.set(" ".join(filter(None, (lead, self.import_note))))
 
@@ -1190,45 +1469,49 @@ class Launcher:
             self.steam_var.set(path)
 
     def _prepare(self, launch=False):
+        game = self.selected
         if game_is_running():
-            raise RuntimeError(f"Close {self._game().name} before changing game files or launching again.")
-        prefs = self.preferences()
-        game, steam = Path(prefs["game_dir"]), Path(prefs["steam_exe"])
+            raise RuntimeError(f"Close {game.name} before changing game files or launching again.")
+        prefs, game_prefs = self._snapshot()
+        folder = self.folders.get(game.key, "")
+        if not self._holds(folder, game):
+            raise FileNotFoundError(f"{game.name} was not found on this PC: choose its folder on the Setup tab.")
+        game_dir, steam = Path(folder), Path(prefs["steam_exe"])
         if launch:
-            core.validate_launch_paths(self.repo, game, steam)
-        core.plan_install(self.repo, game, "baseline", config_values=prefs["values"])
+            core.validate_launch_paths(self.repo, game_dir, steam)
+        core.plan_install(self.repo, game_dir, "baseline", config_values=game_prefs["values"][game.key])
         core.recover_pending_transaction(self._state_path())
         state = core.load_state(self._state_path())
         if not state["managed_files"] and not messagebox.askyesno(
-                "Install Portal 2 VR Enriched", f"Install the mod in:\n{game}\n\n"
-                "Existing files will be backed up first. You can restore them from the Games page.",
+                "Install Portal 2 VR Enriched", f"Install the mod in:\n{game_dir}\n\n"
+                "Existing files will be backed up first. You can restore them from the Setup tab.",
                 parent=self.root):
             return None
-        return prefs
+        return prefs, game_prefs
 
-    def _stage(self, prefs):
-        settings.save_preferences(self.preferences_path, prefs)
-        self.saved = prefs
-        core.stage_install(self.repo, Path(prefs["game_dir"]), self._state_path(),
-                           "baseline", config_values=prefs["values"])
+    def _stage(self, snapshot):
+        self._write(*snapshot)
+        game = self.selected
+        folder = Path(self.folders[game.key])
+        core.stage_install(self.repo, folder, self._state_path(), "baseline",
+                           config_values=snapshot[1]["values"][game.key])
         # config.txt now carries the imported in-game values; an unretired file would
         # override later launcher edits.
-        if settings.retire_ingame_settings(Path(prefs["game_dir"]), self.ingame):
-            self.taken.pop(self._game().key, None)
-            self.saved = self.preferences()
-            settings.save_preferences(self.preferences_path, self.saved)
-        self.ingame = {}
+        if settings.retire_ingame_settings(folder, self.ingame.get(game.key, {})):
+            self.taken.pop(game.key, None)
+            self._write(*self._snapshot())
+        self.ingame[game.key] = {}
         self._refresh_install()
         self._changed()
 
     def apply(self):
-        """Install the mod with the current settings without starting the game."""
+        """Install the mod with the open game's settings without starting it."""
         try:
-            prefs = self._prepare()
-            if prefs is None:
+            snapshot = self._prepare()
+            if snapshot is None:
                 return
-            self._stage(prefs)
-            self.status_var.set(f"Mod and settings installed in {self._game().name}. "
+            self._stage(snapshot)
+            self.status_var.set(f"Mod and settings installed in {self.selected.name}. "
                                 "Your original files stay backed up.")
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
             self._error(self._friendly(error) if isinstance(error, ValueError) else error)
@@ -1244,13 +1527,13 @@ class Launcher:
     def launch(self):
         staged = False
         try:
-            prefs = self._prepare(launch=True)
-            if prefs is None:
+            snapshot = self._prepare(launch=True)
+            if snapshot is None:
                 return
-            self._stage(prefs)
+            self._stage(snapshot)
             staged = True
-            steam = Path(prefs["steam_exe"])
-            game = self._game()
+            steam = Path(snapshot[0]["steam_exe"])
+            game = self.selected
             subprocess.Popen(core.build_steam_command(steam, game.app_id), cwd=str(steam.parent))
             self.status_var.set(f"{game.name} is starting through Steam; SteamVR opens with it.")
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
@@ -1264,7 +1547,7 @@ class Launcher:
     def restore(self):
         try:
             if game_is_running():
-                raise RuntimeError(f"Close {self._game().name} before restoring game files.")
+                raise RuntimeError(f"Close {self.selected.name} before restoring game files.")
             state_path = self._state_path()
             recovered = core.recover_pending_transaction(state_path)
             state = core.load_state(state_path)
@@ -1296,11 +1579,14 @@ class Launcher:
         except (OSError, ValueError) as error:
             self._error(error)
 
+    def _folder(self):
+        return Path(self.folders.get(self.selected.key) or self.game_var.get())
+
     def open_game(self):
-        self._open(Path(self.game_var.get()))
+        self._open(self._folder())
 
     def open_log(self):
-        self._open(Path(self.game_var.get()) / "bin/portal2vr.log")
+        self._open(self._folder() / "bin/portal2vr.log")
 
     def open_backups(self):
         self._open(self._state_path().parent / ".launcher-backups")
@@ -1340,7 +1626,6 @@ class Launcher:
 
     def _start_update_check(self):
         """A release package asks GitHub for a newer release; a source checkout never does."""
-        self.version = update.current_version(self.repo)
         if not self.version:
             return
         update.remove_leftovers(self.repo)
@@ -1354,6 +1639,8 @@ class Launcher:
         self.update_button = CanvasButton(self, self.canvas, f"Update to {release['version']}",
                                           self.install_update, "link_accent")
         self._draw_update()
+        for name in ("Games", "Setup"):
+            self.pages[name].relayout()
         if not self.status_error:
             self.status_var.set(f"Portal 2 VR Enriched {release['version']} is available; "
                                 "Update installs it and restarts the launcher.")
@@ -1372,12 +1659,14 @@ class Launcher:
         version = release["version"]
         if not messagebox.askyesno(
                 "Update Portal 2 VR Enriched",
-                f"Download and install {version}?\n\nYour settings are kept. The launcher restarts when it is "
-                "done, and the game gets the new mod files the next time you press Play in VR.", parent=self.root):
+                f"Download and install {version}?\n\nThe settings of every game are kept. The launcher restarts "
+                "when it is done, and each game gets the new mod files the next time you press Play in VR.",
+                parent=self.root):
             return
         self._updating = True
         self.update_button.text = f"Updating to {version}…"
         self._draw_update()
+        self.pages["Setup"].relayout()
         self.status_var.set(f"Downloading and checking {version}…")
 
         def work():
@@ -1390,11 +1679,14 @@ class Launcher:
             self._updating = False
             self.update_button.text = f"Update to {version}"
             self._draw_update()
+            self.pages["Setup"].relayout()
             self._error(f"{error}\n\nNothing was changed; you can try again or download the release from GitHub.")
             return
         self.update_release = None
         self.update_button.text = f"Updated to {version}"
         self._draw_update()
+        for name in ("Games", "Setup"):
+            self.pages[name].relayout()
         self.status_var.set(f"{version} installed. Restarting the launcher…")
         self.root.after(400, self._restart)
 
@@ -1410,7 +1702,7 @@ class Launcher:
             if not messagebox.askyesno("Setting not saved", "One setting has a value that is not valid, so it was "
                                        "not saved. Close anyway?", parent=self.root):
                 return False
-        elif self._save_job or self.preferences() != self.saved:
+        elif self._save_job or self._snapshot() != self.saved:
             if not self.save(announce=False):
                 return False
         self.root.destroy()
@@ -1440,7 +1732,9 @@ def package_self_test(report: Path) -> int:
             values = settings.recommended_settings()
             app.game_var.set(str(game))
             app.steam_var.set(str(steam))
+            app.show_game(games.PORTAL2)
             app.config_preview()
+            app.show_games()
             root.update_idletasks()
             planned = core.plan_install(REPO, game, "baseline", config_values=values)
             core.stage_install(REPO, game, state, "baseline", config_values=values)

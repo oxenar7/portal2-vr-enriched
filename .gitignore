@@ -416,6 +416,9 @@ FodyWeavers.xsd
 /tools/.user-launcher-settings.json
 /tools/.user-launcher-settings.json.lock
 /tools/.user-launcher-settings.json.*.tmp
+/tools/.user-launcher-games.json
+/tools/.user-launcher-games.json.lock
+/tools/.user-launcher-games.json.*.tmp
 /Portal 2 VR Enriched Launcher.lnk
 /docs/user-launcher-*.png
 STABILIZATION_REPORT.md

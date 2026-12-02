@@ -318,7 +318,7 @@ class LauncherTests(unittest.TestCase):
         self.root.geometry(f"{width}x{height}")
         self.root.deiconify()
         self.root.update()
-        for name, text in (("Games", "Restore original files"), ("Help", "Open backups")):
+        for name, text in (("Setup", "Restore original files"), ("Help", "Open backups")):
             with self.subTest(page=name):
                 self.app.show_page(name)
                 page = self.app.pages[name]
@@ -407,16 +407,29 @@ class LauncherTests(unittest.TestCase):
         self.assertIsInstance(toggle, self.launcher.Toggle)
         self.assertEqual((toggle.off, toggle.on), ("0", "1"))
 
-    def test_pages_are_games_settings_and_help(self):
-        self.assertEqual(tuple(self.app.pages), ("Games", "Settings", "Help"))
-        self.assertEqual(self.app.current, "Games")
+    def test_picker_first_then_the_game_page_with_setup_settings_and_help(self):
+        from tools import games
+        self.assertEqual(tuple(self.app.pages), ("Games", "Setup", "Settings", "Help"))
+        self.assertEqual(self.app.current, "Games", "the launcher opens on the game picker")
         preview = next(button for button in self.app.buttons if button.text == "Preview config")
         self.assertIs(preview.canvas, self.app.pages["Help"].canvas)
+        state = lambda item: self.app.canvas.itemcget(item, "state")
+        # The picker has no Play in VR, back button or tabs; its footer has Ko-fi.
+        for item in (self.app.launch_button.label, self.app.back_button.label, self.app.tabs["Setup"][1]):
+            self.assertEqual(state(item), "hidden")
+        self.assertEqual(state(self.app.kofi_button.label), "normal")
+        self.app._card_clicked(games.PORTAL2)
+        self.assertEqual(self.app.current, "Setup")
+        for item in (self.app.launch_button.label, self.app.back_button.label, self.app.tabs["Setup"][1]):
+            self.assertEqual(state(item), "normal")
+        self.assertEqual(state(self.app.kofi_button.label), "hidden")
         # The settings footer shows only on the Settings page.
         for name in self.app.pages:
             self.app.show_page(name)
             shown = "normal" if name == "Settings" else "hidden"
-            self.assertEqual(self.app.canvas.itemcget(self.app.reset_button.label, "state"), shown, name)
+            self.assertEqual(state(self.app.reset_button.label), shown, name)
+        self.app.back_button.invoke()
+        self.assertEqual(self.app.current, "Games")
 
     def test_header_follows_the_selected_game_and_its_install(self):
         self.assertFalse(self.app.installed)
@@ -425,13 +438,16 @@ class LauncherTests(unittest.TestCase):
         self.root.update_idletasks()
         subtitle = lambda: self.app.canvas.itemcget(self.app.subtitle, "text")
         self.assertIn("The mod installs when you play", subtitle())
+        canvas = self.app.canvas
+        title = lambda: next(canvas.itemcget(item, "text") for item in canvas.find_withtag("gamehead")
+                             if canvas.type(item) == "text" and item != self.app.subtitle)
+        self.assertEqual(title(), "Portal 2")
         self.app.apply()
         self.assertTrue(self.app.installed)
-        self.assertTrue(subtitle().startswith("Portal 2"))
-        self.assertIn("Ready to play", subtitle())
+        self.assertEqual(subtitle(), "Ready to play")
         self.assertEqual(self.app.install_button.text, "Apply settings")
         self.app.game_var.set(str(self.folder / "missing"))
-        self.assertEqual(subtitle(), "Portal 2 not found: choose its folder")
+        self.assertEqual(subtitle(), "Not found on this PC: choose its folder")
         self.app.game_var.set(str(self.game))
         self.app.restore()
         self.assertFalse(self.app.installed)
@@ -680,35 +696,43 @@ class LauncherTests(unittest.TestCase):
         self.app.game_var.set(str(self.game))
         self.assertTrue(self.app.installed, "Portal 2 stays installed")
 
-    def test_select_game_finds_the_other_game_in_the_steam_libraries(self):
+    def test_opening_a_game_finds_it_in_the_steam_libraries(self):
         from tools import games
         aak = self.make_aak()
         with patch.object(self.launcher, "find_game", return_value=aak) as find:
-            self.app.select_game(games.ALIVE_AND_KICKING)
+            self.app.show_game(games.ALIVE_AND_KICKING)
         find.assert_called_once_with(self.steam.parent, games.ALIVE_AND_KICKING)
         self.assertEqual(self.app.game_var.get(), str(aak))
-        self.assertIn("Portal: Alive & Kicking selected", self.app.status_var.get())
-        self.app.select_game(games.PORTAL2)
+        self.assertIn("Found Portal: Alive & Kicking in your Steam library", self.app.status_var.get())
+        self.app.show_game(games.PORTAL2)
         self.assertEqual(self.app.game_var.get(), str(self.game), "each game keeps its folder")
         self.app.save()
         self.assertEqual(json.loads(self.prefs_path.read_text())["game_dirs"],
                          {"portal2": str(self.game), "aak": str(aak)})
         (aak / "AAK/gameinfo.txt").unlink()
         with patch.object(self.launcher, "find_game", return_value=None):
-            self.app.select_game(games.ALIVE_AND_KICKING)
-        self.assertEqual(self.app.game_var.get(), str(self.game), "nothing found keeps the selection")
+            self.app.show_game(games.ALIVE_AND_KICKING)
+        self.assertIs(self.app.selected, games.ALIVE_AND_KICKING, "its page opens to locate it")
+        self.assertEqual(self.app.game_var.get(), str(self.game), "the last found game stays in the shared file")
         self.assertIn("Locate folder", self.app.status_var.get())
+        self.assertEqual(self.app.canvas.itemcget(self.app.subtitle, "text"), "Not found on this PC: choose its folder")
+        self.assertIn(self.app.missing_buttons[1].label, self.app.pages["Setup"].canvas.find_all())
+        self.app.apply()
+        self.assertIn("was not found on this PC", self.app.status_var.get())
 
-    def test_game_cards_select_only_installed_games(self):
+    def test_every_game_card_opens_its_page(self):
         from tools import games
         aak = self.make_aak()
         self.app.folders["aak"] = str(aak)
         self.app.pages["Games"].relayout()
         self.app._card_clicked(games.ALIVE_AND_KICKING)
+        self.assertEqual((self.app.current, self.app.selected), ("Setup", games.ALIVE_AND_KICKING))
         self.assertEqual(self.app.game_var.get(), str(aak))
+        self.app.show_games()
         self.app.folders["portal2"] = str(self.folder / "gone")
         self.app._card_clicked(games.PORTAL2)
-        self.assertEqual(self.app.game_var.get(), str(aak))
+        self.assertEqual((self.app.current, self.app.selected), ("Setup", games.PORTAL2))
+        self.assertEqual(self.app.game_var.get(), str(aak), "a game that is not found is not written as the shared one")
 
     def test_running_game_blocks_apply_without_writes(self):
         with patch.object(self.launcher, "game_is_running", return_value=True):

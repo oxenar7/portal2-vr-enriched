@@ -34,7 +34,7 @@ This is an unofficial fan project, not affiliated with or endorsed by Valve. You
 - **Pause menu in the world:** pausing opens panels in Aperture style, floating in front of you over the paused level: resume, save, load, VR options and exit, picked with the controller laser and Portal 2's own menu sounds. Portal 2's own pause screen is one click away, or the default with **Pause menu in the world** off in the launcher.
 - **Steady funnels with roomscale:** walking in your room no longer fights the pull of an excursion funnel, so the view stays still while you float.
 - **Left-handed play:** left-handed mode moves the gun's buttons with it, and a separate option swaps the sticks.
-- **A small, clean launcher** with a **Games** page: it finds Portal 2, Alive & Kicking, Mel and Steam by itself, saves settings as you change them, keeps the everyday options up front and the calibration under **Advanced settings**. It only needs the Python standard library when run from source.
+- **A small, clean launcher** with a **Games** page and a page for each game: it finds Portal 2, Alive & Kicking, Mel and Steam by itself, keeps separate settings for each game and saves them as you change them, keeps the everyday options up front and the calibration under **Advanced settings**. It only needs the Python standard library when run from source.
 
 ## Install
 
@@ -49,11 +49,11 @@ Then:
 
 1. Download `Portal2VR-Enriched-vX.Y.Z-win32.zip` from the [Releases](https://github.com/oxenar7/portal2-vr-enriched/releases) page and extract the whole ZIP to a folder you keep, for example in Documents. Python and build tools are not needed.
 2. Close Portal 2, connect your headset and open `Portal 2 VR Enriched Launcher.exe`. The launcher is not code-signed, so Windows may show "Windows protected your PC": choose **More info**, then **Run anyway**.
-3. The launcher opens on its **Games** page and finds your games and Steam by itself, including Steam libraries on other drives. Click the game you want to play. If a game shows as not found, press **Locate folder** and pick the folder that contains `portal2.exe` (in Steam: right-click the game > Manage > Browse local files); for Steam, press **Change** on the Steam card and pick `steam.exe` in your Steam folder.
-4. Press **Play in VR**. The launcher backs up the game files it replaces, installs the mod and starts Portal 2 through Steam with the launch options it needs. SteamVR starts with the game. Next time, just press **Play in VR** again.
+3. The launcher opens on **Choose a game** and finds your games and Steam by itself, including Steam libraries on other drives. Click the game you want to play: its page opens on the **Setup** tab. If the game shows as not found, press **Locate folder** and pick the folder that contains `portal2.exe` (in Steam: right-click the game > Manage > Browse local files); for Steam, press **Change** on the Steam card and pick `steam.exe` in your Steam folder.
+4. Press **Play in VR** at the top right of the game's page. The launcher backs up the game files it replaces, installs the mod and starts Portal 2 through Steam with the launch options it needs. SteamVR starts with the game. Next time, just press **Play in VR** again.
 5. Optional: turn on subtitles in Portal 2's audio options to get captions in the headset.
 
-The mod stays installed after you quit. To play the game normally again, open the launcher, select it and press **Restore original files** on the Games page. Each game keeps its own backups. Keep the extracted folder until then: it holds your backups.
+The mod stays installed after you quit. To play the game normally again, open the launcher, click the game and press **Restore original files** on its Setup tab. Each game keeps its own backups. Keep the extracted folder until then: it holds your backups.
 
 From v1.2.0 the launcher updates itself: when a newer release is out, press **Update to vX.Y.Z** at the top of the launcher. Your settings and backups stay, and the next **Play in VR** installs the new version in the game. Older versions update by hand: close the launcher and extract the new ZIP into the same folder, replacing the files. If you prefer a new folder, first press **Restore original files** in the old launcher.
 
@@ -91,7 +91,7 @@ Valve Index and Vive Cosmos controllers have their own default bindings (on Inde
 
 ## Settings
 
-The launcher starts with the **recommended setup**. Settings save as you change them and only touch the launcher's own preferences; **Restore recommended** puts them back. **Play in VR** installs them with the mod, and **Apply settings** on the Games page does the same without starting the game. Apply with the game closed; restart to use the new settings. The basic view shows the everyday options; **Advanced settings** adds calibration, tracking, caption placement and diagnostics.
+Each game has its own settings on the **Settings** tab of its page, so Portal 2 can use 4x anti-aliasing while Portal Stories: Mel runs with it off. They start from the **recommended setup**; after an update from a launcher that had one set for all games, every game starts from that set. Settings save as you change them and only touch the launcher's own preferences; **Restore recommended** puts the open game's back. **Play in VR** installs the game's settings with the mod, and **Apply settings** on its Setup tab does the same without starting the game. Apply with the game closed; restart to use the new settings. The basic view shows the everyday options; **Advanced settings** adds calibration, tracking, caption placement and diagnostics.
 
 ### Recommended setup
 

@@ -325,13 +325,15 @@ class LauncherPerGameTests(unittest.TestCase):
         app.vars["LeftHanded"].set("true")
         app.vars["AntiAliasing"].set("4")
         self.assertIs(app.copy_button.canvas, app.canvas)
+        # Every other listed game is named, whichever games the picker lists.
+        others = [game.name for game in games.GAMES if game is not games.PORTAL2]
+        listed = others[0] if len(others) == 1 else ", ".join(others[:-1]) + " and " + others[-1]
         with patch.object(self.launcher.messagebox, "askyesno", return_value=False) as ask:
             app.copy_to_all_games()
-        self.assertIn("Give Portal: Alive & Kicking and Portal Stories: Mel the same settings as Portal 2?",
-                      ask.call_args.args[1])
+        self.assertIn(f"Give {listed} the same settings as Portal 2?", ask.call_args.args[1])
         self.assertEqual(app.game_values["mel"]["LeftHanded"], "false", "a refusal changes nothing")
         app.copy_to_all_games()
-        self.assertIn("Portal 2's settings copied to Portal: Alive & Kicking and Portal Stories: Mel", app.status_var.get())
+        self.assertIn(f"Portal 2's settings copied to {listed}", app.status_var.get())
         saved = json.loads(self.games_path.read_text(encoding="utf-8"))["values"]
         for key in saved:
             with self.subTest(game=key):

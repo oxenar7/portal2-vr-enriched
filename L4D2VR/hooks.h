@@ -243,6 +243,10 @@ public:
 	static inline Hook<tPollForUseEntity> hkClientPollForUse;
 	// The server player whose +use search is running with the gun as its eye.
 	static inline void *m_UseAimPlayer = nullptr;
+	// Inside dServerPollForUse: the use search aims at a func_button resting on the small body
+	// the gun points at (Reloaded's pedestals), see UseTarget::ButtonBodyCandidate.
+	static inline bool m_UseAimSteered = false;
+	static inline QAngle m_UseAimSteer;
 	static inline tFindUseEntity FindUseEntity = nullptr;
 	static inline tServerTraceLine ServerTraceLine = nullptr;
 	static inline tCalcNearestPoint CalcNearestPoint = nullptr;

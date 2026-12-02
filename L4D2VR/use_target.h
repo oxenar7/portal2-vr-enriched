@@ -35,6 +35,45 @@ inline bool HiddenBehindHit(float hitDistance, float pickDistance)
     return pickDistance > hitDistance + kBehindSurfaceSlack;
 }
 
+// Portal Reloaded's pedestal buttons are two entities: a solid prop_dynamic pedestal
+// (switch002.mdl) that nothing can use, and on its cap an 8x8x5-unit func_button that takes the
+// press. A head finds the button with the use search's 32-unit hull sweeps; the gun's line
+// stops on the pedestal, so only a steep, slightly high aim pressed it (headset test
+// 2026-12-02). When the line stops on a small body like that, the use search aims at a
+// func_button resting on its top instead, so the whole pedestal answers, as a prop_button does.
+// Valve's buttons are usable props and never take this path.
+inline constexpr float kButtonBodyMaxSide = 96.0f;  // larger than any pedestal, smaller than a room
+inline constexpr float kButtonBodyReach = 96.0f;    // the game still applies its own 80-unit reach
+inline constexpr float kButtonProbeAbove = 24.0f;   // the probe starts this far above the body
+inline constexpr float kButtonProbeBelow = 12.0f;   // and ends this far inside its top
+
+// Bounds of what the gun's line stopped on (world axes) and how far along the line it was.
+inline bool ButtonBodyCandidate(const float mins[3], const float maxs[3], float hitDistance)
+{
+    for (int axis = 0; axis < 3; ++axis) {
+        const float side = maxs[axis] - mins[axis];
+        if (!(side >= 0.0f) || side > kButtonBodyMaxSide)
+            return false;
+    }
+    return hitDistance >= 0.0f && hitDistance <= kButtonBodyReach;
+}
+
+// A vertical probe through the middle of the body's top, which passes through the body itself.
+inline void ButtonProbe(const float mins[3], const float maxs[3], float start[3], float end[3])
+{
+    start[0] = end[0] = (mins[0] + maxs[0]) * 0.5f;
+    start[1] = end[1] = (mins[1] + maxs[1]) * 0.5f;
+    start[2] = maxs[2] + kButtonProbeAbove;
+    end[2] = maxs[2] - kButtonProbeBelow;
+}
+
+// Only a func_button resting on the body takes the aim: a cube left on a pedestal or a floor
+// button stays where the line points.
+inline bool ButtonOnBody(const char *className)
+{
+    return className && std::strcmp(className, "func_button") == 0;
+}
+
 // The server entity's ObjectCaps (CBaseEntity vtable slot 39) and its use bits in this engine
 // branch: 1 impulse, 2 continuous, 4 on/off, 8 directional. Directional alone is a train's
 // driving control, and a child inherits its parent's use bits: Mel's tram body, floor and doors

@@ -1914,6 +1914,34 @@ int main()
            "a pick behind the floor the gun's line stops on is refused");
     expect(UseTarget::HiddenBehindHit(40.0f, 43.0f), false, "a button flush with the wall the line grazes stays");
     expect(UseTarget::HiddenBehindHit(1024.0f, 60.0f), false, "a line that hits nothing hides nothing");
+    {
+        // Reloaded's future pedestal in sp_a1_pr_map_005 (switch002.mdl at 1056 1232 -119.8) and its
+        // func_button (*132, 8x8x5 units at 1056 1234 -76).
+        const float pedestalMins[3] = {1046.0f, 1222.0f, -119.8f};
+        const float pedestalMaxs[3] = {1066.0f, 1242.0f, -74.0f};
+        expect(UseTarget::ButtonBodyCandidate(pedestalMins, pedestalMaxs, 60.0f), true,
+               "a pedestal the gun points at within reach is a button body");
+        expect(UseTarget::ButtonBodyCandidate(pedestalMins, pedestalMaxs, 140.0f), false,
+               "a pedestal across the room is not");
+        const float worldMins[3] = {-8192.0f, -8192.0f, -8192.0f};
+        const float worldMaxs[3] = {8192.0f, 8192.0f, 8192.0f};
+        expect(UseTarget::ButtonBodyCandidate(worldMins, worldMaxs, 40.0f), false,
+               "the world, or a wall, is no button body: a wall button still needs the line");
+        const float flatMins[3] = {0.0f, 0.0f, 0.0f};
+        const float flatMaxs[3] = {64.0f, 96.5f, 8.0f};
+        expect(UseTarget::ButtonBodyCandidate(flatMins, flatMaxs, 40.0f), false, "a body wider than 96 units is not");
+        const float invertedMaxs[3] = {-1.0f, 10.0f, 10.0f};
+        expect(UseTarget::ButtonBodyCandidate(flatMins, invertedMaxs, 40.0f), false, "inverted bounds are not");
+        float start[3], end[3];
+        UseTarget::ButtonProbe(pedestalMins, pedestalMaxs, start, end);
+        expectNear(start[0], 1056.0f, "the probe runs through the middle of the pedestal (x)");
+        expectNear(start[1], 1232.0f, "the probe runs through the middle of the pedestal (y)");
+        expect(start[2] > -72.0f && end[2] < -77.2f, true, "the probe spans the whole 5-unit button on the cap");
+        expect(end[0] == start[0] && end[1] == start[1], true, "the probe is vertical");
+        expect(UseTarget::ButtonOnBody("func_button"), true, "a func_button on the pedestal takes the aim");
+        expect(UseTarget::ButtonOnBody("prop_weighted_cube"), false, "a cube left on a pedestal does not");
+        expect(UseTarget::ButtonOnBody(nullptr), false, "an unnamed entity does not");
+    }
     expect(UseTarget::PressUsable(0x8), false, "a tram part with only its train's directional use is no target");
     expect(UseTarget::PressUsable(0x8 | 0x10 | 0x80), false, "other caps bits beside directional use add nothing");
     expect(UseTarget::PressUsable(0x1), true, "an impulse-use button is a target");

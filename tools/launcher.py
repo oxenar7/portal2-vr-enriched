@@ -525,6 +525,8 @@ class Launcher:
         self.launch_button = CanvasButton(self, self.canvas, "Play in VR", self.launch, "primary", group="screen:game")
         self.reset_button = CanvasButton(self, self.canvas, "Restore recommended", self.reset_recommended,
                                          group="footer:Settings")
+        self.copy_button = CanvasButton(self, self.canvas, "Copy to all games", self.copy_to_all_games,
+                                        group="footer:Settings")
         self.advanced_toggle = Toggle(self, self.canvas, self.advanced_var, ("0", "1"), BG, "footer:Settings")
         self.canvas.tag_bind("advanced_label", "<ButtonRelease-1>", lambda _: self.advanced_toggle.flip())
         self.kofi_button = CanvasButton(self, self.canvas, "Support the mod on Ko-fi", lambda: self.open_url(KOFI_URL),
@@ -669,6 +671,7 @@ class Launcher:
         c, px, (width, height) = self.canvas, self.px, self.size
         y = height - px(FOOTER) + px(12)
         self.reset_button.draw(px(MARGIN), y)
+        self.copy_button.draw(px(MARGIN) + self.reset_button.width() + px(8), y)
         toggle = self.advanced_toggle
         x = width - px(MARGIN) - toggle.width
         toggle.draw(x, y + (px(34) - toggle.height) // 2)
@@ -780,13 +783,6 @@ class Launcher:
         self._card(canvas, y, bottom, width)
         return bottom + px(10)
 
-    def _mod_label(self, game):
-        """What the cards say about the mod in a game: installed, which version, or older files."""
-        installed, current = self.install_info.get(game.key, (False, True))
-        if not installed:
-            return ""
-        return f"Installed {self.version}" if current and self.version else "Installed"
-
     # ----- Game picker ----------------------------------------------------------------------
 
     def _build_games(self, page):
@@ -828,7 +824,8 @@ class Launcher:
         right = width - pad - px(6)
         c.create_text(right, middle, text="›", anchor="e", font=self.fonts["chevron"], fill=MUTED, tags=tags)
         right -= px(30)
-        badge = self._mod_label(game) or ("Not installed" if found else "")
+        # One package installs every game, so its version shows once, in the picker's header.
+        badge = "Installed" if installed else "Not installed" if found else ""
         if badge:
             fill, outline, color = (TINT, "#27557c", BLUE) if installed else (CARD, EDGE, MUTED)
             text = ("✓  " if installed else "") + badge
@@ -908,8 +905,8 @@ class Launcher:
         installed, current = self.install_info.get(game.key, (False, True))
         if installed:
             self.install_button.text = "Apply settings"
-            detail = self._mod_label(game) + (".  Play in VR updates its files to this launcher's version." if not current
-                                              else ".  Settings apply the next time you play.")
+            detail = "Installed.  " + ("Play in VR updates its files to this launcher's version." if not current
+                                       else "Settings apply the next time you play.")
             return self._setup_card(c, y, width, "ok" if current else "warn", "Portal 2 VR Enriched", detail,
                                     (self.restore_button, self.install_button))
         self.install_button.text = "Install mod"
@@ -1221,6 +1218,27 @@ class Launcher:
         self._changed()
         self.status_var.set(f"Recommended settings restored for {game.name} and saved.")
 
+    def copy_to_all_games(self):
+        """Give every other game the open game's settings, after asking."""
+        game = self.selected
+        try:
+            values = self._snapshot()[1]["values"][game.key]
+        except ValueError as error:
+            self._error(f"{self._friendly(error)}. Fix it before copying the settings.")
+            return
+        names = [other.name for other in games.listed(self.shared) if other != game]
+        listed = ", ".join(names[:-1]) + " and " + names[-1] if len(names) > 1 else "".join(names)
+        if not messagebox.askyesno("Copy to all games",
+                                   f"Give {listed} the same settings as {game.name}?\n\nTheir own settings are "
+                                   "replaced, anti-aliasing and gun position included. Each game gets them the next "
+                                   "time you play it.", parent=self.root):
+            return
+        for key in self.game_values:
+            if key != game.key:
+                self.game_values[key] = dict(values)
+        if self.save(announce=False):
+            self.status_var.set(f"{game.name}'s settings copied to {listed} and saved.")
+
     def _import_ingame(self, game):
         """Take the Options > VR changes made in a game since the launcher last looked; returns how
         many settings changed.
@@ -1387,7 +1405,8 @@ class Launcher:
         if game != self.selected:
             self._settle()
             if self._save_job:
-                self._autosave()  # A change still waiting is saved, and announced, under its own game.
+                # A change still waiting is saved, and announced, under its own game; save() cancels the wait.
+                self.save(announce=self._announce)
             self._announce = False
             self.selected = game
             self._show_values()

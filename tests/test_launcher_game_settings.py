@@ -317,6 +317,35 @@ class LauncherPerGameTests(unittest.TestCase):
         self.assertEqual(app.game_values["mel"]["SnapTurning"], "true")
         self.assertIn("for Portal 2", app.status_var.get())
 
+    def test_copy_to_all_games_asks_then_gives_every_game_the_open_ones_settings(self):
+        app = self.open()
+        app.show_game(games.PORTAL_STORIES_MEL)
+        app.vars["AntiAliasing"].set("0")
+        app.show_game(games.PORTAL2)
+        app.vars["LeftHanded"].set("true")
+        app.vars["AntiAliasing"].set("4")
+        self.assertIs(app.copy_button.canvas, app.canvas)
+        with patch.object(self.launcher.messagebox, "askyesno", return_value=False) as ask:
+            app.copy_to_all_games()
+        self.assertIn("Give Portal: Alive & Kicking and Portal Stories: Mel the same settings as Portal 2?",
+                      ask.call_args.args[1])
+        self.assertEqual(app.game_values["mel"]["LeftHanded"], "false", "a refusal changes nothing")
+        app.copy_to_all_games()
+        self.assertIn("Portal 2's settings copied to Portal: Alive & Kicking and Portal Stories: Mel", app.status_var.get())
+        saved = json.loads(self.games_path.read_text(encoding="utf-8"))["values"]
+        for key in saved:
+            with self.subTest(game=key):
+                self.assertEqual(saved[key], saved["portal2"])
+        self.assertEqual((saved["mel"]["LeftHanded"], saved["mel"]["AntiAliasing"]), ("true", "4"))
+        app.show_game(games.PORTAL_STORIES_MEL)
+        self.assertEqual(app.vars["LeftHanded"].get(), "true")
+        # An invalid value is not copied anywhere.
+        app.vars["SnapTurning"].set("true")
+        app.vars["SnapTurnAngle"].set("999")
+        app.copy_to_all_games()
+        self.assertIn("Snap angle (degrees)", app.status_var.get())
+        self.assertEqual(app.game_values["portal2"]["SnapTurnAngle"], "45")
+
     def test_ingame_changes_go_to_the_game_they_were_made_in(self):
         (self.mel / "VR").mkdir()
         (self.mel / "VR/ingame_settings.txt").write_text("SnapTurning=true\n", encoding="utf-8")
@@ -338,14 +367,18 @@ class LauncherPerGameTests(unittest.TestCase):
         return [canvas.itemcget(item, "text") for item in canvas.find_withtag(f"card:{game.key}")
                 if canvas.type(item) == "text"]
 
-    def test_cards_show_found_installed_version_and_update(self):
+    def test_cards_show_found_installed_and_update(self):
         (self.repo / "manifest.json").write_text(json.dumps({"schema": 1, "version": "v1.3.0"}), encoding="utf-8")
         app = self.open()
         app.show_game(games.PORTAL2)
         app.apply()
         app.show_games()
         self.assertEqual(app.current, "Games")
-        self.assertIn("✓  Installed v1.3.0", self.card_texts(app, games.PORTAL2))
+        # One package installs every game: the version shows once, in the header, not on each card.
+        self.assertIn("✓  Installed", self.card_texts(app, games.PORTAL2))
+        self.assertFalse([text for text in self.card_texts(app, games.PORTAL2) if "1.3.0" in text])
+        self.assertIn("Version 1.3.0", [app.canvas.itemcget(item, "text") for item in app.canvas.find_withtag(
+            "screen:games") if app.canvas.type(item) == "text"])
         self.assertIn("Not installed", self.card_texts(app, games.PORTAL_STORIES_MEL))
         app.folders["aak"] = ""
         app.pages["Games"].relayout()

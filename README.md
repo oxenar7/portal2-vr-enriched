@@ -91,7 +91,7 @@ Valve Index and Vive Cosmos controllers have their own default bindings (on Inde
 
 ## Settings
 
-Each game has its own settings on the **Settings** tab of its page, so Portal 2 can use 4x anti-aliasing while Portal Stories: Mel runs with it off. They start from the **recommended setup**; after an update from a launcher that had one set for all games, every game starts from that set. Settings save as you change them and only touch the launcher's own preferences; **Restore recommended** puts the open game's back. **Play in VR** installs the game's settings with the mod, and **Apply settings** on its Setup tab does the same without starting the game. Apply with the game closed; restart to use the new settings. The basic view shows the everyday options; **Advanced settings** adds calibration, tracking, caption placement and diagnostics.
+Each game has its own settings on the **Settings** tab of its page, so Portal 2 can use 4x anti-aliasing while Portal Stories: Mel runs with it off. They start from the **recommended setup**; after an update from a launcher that had one set for all games, every game starts from that set. Settings save as you change them and only touch the launcher's own preferences; **Restore recommended** puts the open game's back, and **Copy to all games** gives every other game the open game's settings (after asking). **Play in VR** installs the game's settings with the mod, and **Apply settings** on its Setup tab does the same without starting the game. Apply with the game closed; restart to use the new settings. The basic view shows the everyday options; **Advanced settings** adds calibration, tracking, caption placement and diagnostics.
 
 ### Recommended setup
 

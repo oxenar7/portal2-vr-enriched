@@ -7,12 +7,14 @@
 #include "sdk.h"
 #include "logger.h"
 #include "runtime_publication.h"
+#include "full_gun_mount.h"
 #include <exception>
 #include <string>
 
 DWORD WINAPI InitL4D2VR(HMODULE hModule)
 {
     Logger::Initialize(hModule);
+    FullGunMount::LoggerStarted();
 // Release if buggy, so we'll be releasing the debug binary
 #ifdef _DEBUG
     AllocConsole();

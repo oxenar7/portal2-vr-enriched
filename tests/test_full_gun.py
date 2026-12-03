@@ -143,7 +143,8 @@ class BuildTests(unittest.TestCase):
 
 
 class InstallTests(unittest.TestCase):
-    """The gun is one VPK of our own in a DLC folder of our own; nothing else is touched."""
+    """The gun is loose files of our own under VR/full_gun, which the DLL mounts; nothing else is
+    touched."""
 
     BUILT = {".mdl": b"m" * 40, ".vvd": b"v" * 30, ".vtx": b"x" * 20, ".dx90.vtx": b"x" * 20}
 
@@ -158,93 +159,60 @@ class InstallTests(unittest.TestCase):
     def _fake_build(self, root):
         return fg.load_recipe(fg.RECIPE_DIR / "portal2.json"), dict(self.BUILT)
 
-    def _dlc(self, number, game=games.PORTAL2, cache=None):
-        folder = self.root / f"{game.game_folder}_dlc{number}"
-        folder.mkdir()
-        (folder / "pak01_dir.vpk").write_bytes(b"official")
-        if cache is not None:
-            (folder / "maps" / "soundcache").mkdir(parents=True)
-            (folder / "maps" / "soundcache" / "_master.cache").write_bytes(cache)
-        return folder
+    def _gun(self, suffix):
+        return self.root / "VR" / "full_gun" / "models" / "weapons" / ("v_portalgun" + suffix)
+
+    def _tree(self):
+        return {p.relative_to(self.root).as_posix(): p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
 
     def test_install_update_and_remove(self):
         game = games.PORTAL2
         self.assertIn("built", install.sync(self.root, game, True))
-        folder = self.root / "portal2_dlc1"
-        self.assertEqual(install.find(self.root, game), folder)
-        vpk = folder / "pak01_dir.vpk"
-        self.assertEqual(set(sm.Vpk(vpk).entries), {"models/weapons/v_portalgun" + s for s in self.BUILT})
-        self.assertEqual(sm.Vpk(vpk).read("models/weapons/v_portalgun.mdl"), self.BUILT[".mdl"])
-        self.assertTrue((folder / install.MARKER).is_file())
+        for suffix, payload in self.BUILT.items():
+            self.assertEqual(self._gun(suffix).read_bytes(), payload, suffix)
+        self.assertTrue((self.root / "VR" / "full_gun" / install.MARKER).is_file())
+        self.assertTrue(install.installed(self.root))
         self.assertEqual(install.sync(self.root, game, True), "", "an unchanged gun is not rewritten")
-        # the engine writes its sound cache and map manifests into the newest DLC folder
-        (folder / "maps" / "soundcache").mkdir(parents=True)
-        (folder / "maps" / "soundcache" / "_master.cache").write_bytes(b"cache")
-        (folder / "maps" / "soundcache" / "sp_a1_intro1.manifest").write_bytes(b"manifest")
+        self.BUILT = dict(self.BUILT, **{".vvd": b"w" * 30})
+        self.assertIn("built", install.sync(self.root, game, True), "a new build replaces the old")
+        self.assertEqual(self._gun(".vvd").read_bytes(), b"w" * 30)
         self.assertIn("removed", install.sync(self.root, game, False))
-        self.assertFalse(folder.exists(), "our folder goes, engine cache and all")
-        self.assertEqual(list(self.root.iterdir()), [])
+        self.assertEqual(list(self.root.iterdir()), [], "our folders go, VR/ too when it is empty")
+        self.assertEqual(install.sync(self.root, game, False), "")
 
-    def test_goes_above_existing_dlc_and_copies_the_sound_cache(self):
-        game = games.PORTAL2
-        official = [self._dlc(1), self._dlc(2), self._dlc(3, cache=b"hd cache")]
+    def test_game_and_mod_files_are_never_touched(self):
+        game = games.ALIVE_AND_KICKING
+        files = {"AAK/pak01_dir.vpk": b"aak", "portal2_dlc1/pak01_dir.vpk": b"dlc",
+                 "VR/config.txt": b"config", "bin/d3d9.dll": b"mod"}
+        for name, payload in files.items():
+            (self.root / name).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / name).write_bytes(payload)
         install.sync(self.root, game, True)
-        folder = self.root / "portal2_dlc4"
-        self.assertTrue(sm.Vpk(folder / "pak01_dir.vpk").entries)
-        self.assertEqual((folder / "maps" / "soundcache" / "_master.cache").read_bytes(), b"hd cache")
+        self.assertTrue(self._gun(".mdl").is_file())
         self.assertTrue(install.remove(self.root, game))
-        self.assertFalse(folder.exists())
-        for dlc in official:
-            self.assertEqual((dlc / "pak01_dir.vpk").read_bytes(), b"official")
-        self.assertEqual((official[2] / "maps" / "soundcache" / "_master.cache").read_bytes(), b"hd cache")
+        self.assertEqual(self._tree(), files)
+        self.assertFalse((self.root / "VR" / "full_gun").exists())
 
-    def test_mod_folders_use_the_mod_name_and_its_cache(self):
+    def test_someone_elses_files_in_our_folder_stay(self):
         game = games.PORTAL_RELOADED
-        (self.root / "portal2_dlc1").mkdir()  # Valve's DLC inside the mod's install: not the mod's chain
-        cache = self.root / "portalreloaded" / "maps" / "soundcache"
-        cache.mkdir(parents=True)
-        (cache / "_master.cache").write_bytes(b"mod cache")
         install.sync(self.root, game, True)
-        folder = self.root / "portalreloaded_dlc1"
-        self.assertEqual(install.find(self.root, game), folder)
-        self.assertEqual((folder / "maps" / "soundcache" / "_master.cache").read_bytes(), b"mod cache")
-
-    def test_a_newer_dlc_folder_keeps_ours_in_place(self):
-        game = games.PORTAL2
-        install.sync(self.root, game, True)
-        newer = self._dlc(2)  # someone installs a pack after us
+        notes = self.root / "VR" / "full_gun" / "notes.txt"
+        other = self._gun("_custom.mdl")
+        notes.write_bytes(b"user's")
+        other.write_bytes(b"theirs")
         self.assertTrue(install.remove(self.root, game))
-        ours = self.root / "portal2_dlc1"
-        self.assertTrue(ours.is_dir(), "a gap would stop the newer folder from loading")
-        self.assertFalse((ours / "pak01_dir.vpk").exists())
-        self.assertEqual((newer / "pak01_dir.vpk").read_bytes(), b"official")
-        self.assertIn("built", install.sync(self.root, game, True))
-        self.assertEqual(install.find(self.root, game), ours, "the kept folder is reused")
+        self.assertEqual(notes.read_bytes(), b"user's")
+        self.assertEqual(other.read_bytes(), b"theirs")
+        self.assertFalse(self._gun(".mdl").exists())
+        self.assertFalse((self.root / "VR" / "full_gun" / install.MARKER).exists())
 
-    def test_someone_elses_files_in_our_folder_are_never_touched(self):
-        game = games.PORTAL2
+    def test_leftovers_of_an_interrupted_write_are_removed(self):
+        game = games.THINKING_WITH_TIME_MACHINE
         install.sync(self.root, game, True)
-        ours = self.root / "portal2_dlc1"
-        theirs = sm.write_vpk({"materials/x.vmt": b"theirs"})
-        (ours / "pak01_dir.vpk").write_bytes(theirs)  # an HD pack copied over our folder
-        (ours / "pak02_dir.vpk").write_bytes(b"theirs too")
-        self.assertIn("built", install.sync(self.root, game, True))
-        self.assertEqual((ours / "pak01_dir.vpk").read_bytes(), theirs)
-        self.assertEqual((ours / "pak02_dir.vpk").read_bytes(), b"theirs too")
-        self.assertFalse((ours / install.MARKER).exists(), "the folder is theirs now")
-        self.assertEqual(install.find(self.root, game), self.root / "portal2_dlc2")
+        self._gun(".mdl.abc123.tmp").write_bytes(b"half")
+        (self.root / "VR" / "full_gun" / (install.MARKER + ".x.tmp")).write_bytes(b"half")
         self.assertTrue(install.remove(self.root, game))
-        self.assertEqual((ours / "pak01_dir.vpk").read_bytes(), theirs)
-        self.assertFalse((self.root / "portal2_dlc2").exists())
-
-    def test_an_unknown_file_keeps_our_folder(self):
-        game = games.PORTAL2
-        install.sync(self.root, game, True)
-        ours = self.root / "portal2_dlc1"
-        (ours / "notes.txt").write_bytes(b"user's")
-        self.assertTrue(install.remove(self.root, game))
-        self.assertEqual((ours / "notes.txt").read_bytes(), b"user's")
-        self.assertFalse((ours / "pak01_dir.vpk").exists())
+        self.assertEqual(list(self.root.iterdir()), [])
 
     def test_mel_and_unknown_guns_are_left_alone(self):
         self.assertEqual(install.sync(self.root, games.PORTAL_STORIES_MEL, True), "")
@@ -252,6 +220,17 @@ class InstallTests(unittest.TestCase):
         with mock.patch.object(fg, "build_for_game", lambda root: None):
             self.assertIn("keeps its own gun", install.sync(self.root, games.PORTAL2, True))
         self.assertEqual(list(self.root.iterdir()), [])
+        install.sync(self.root, games.PORTAL2, True)
+        with mock.patch.object(fg, "build_for_game", lambda root: None):
+            self.assertIn("was removed", install.sync(self.root, games.PORTAL2, True))
+        self.assertEqual(list(self.root.iterdir()), [])
+
+    def test_the_dll_mounts_the_folder_the_launcher_fills(self):
+        header = (Path(__file__).resolve().parents[1] / "L4D2VR" / "full_gun_mount.h").read_text(encoding="utf-8")
+        self.assertIn(r'kFolder = "VR\\full_gun"', header)
+        self.assertEqual(install.FOLDER, Path("VR") / "full_gun")
+        self.assertIn(r'kModel = "models\\weapons\\v_portalgun.mdl"', header)
+        self.assertEqual(install.ENTRY_STEM + ".mdl", "models/weapons/v_portalgun.mdl")
 
 
 if __name__ == "__main__":

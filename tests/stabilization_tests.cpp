@@ -37,6 +37,7 @@
 #include "../L4D2VR/material_abi.h"
 #include "../L4D2VR/shadow_depth_reuse.h"
 #include "../L4D2VR/gun_anchor.h"
+#include "../L4D2VR/full_gun_mount.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -2781,6 +2782,13 @@ int main()
                           GunModels::kAliveAndKicking.shift) &&
                std::equal(GunModels::kPortal2Full.turn, GunModels::kPortal2Full.turn + 3, GunModels::kPortal2.turn),
            true, "a full gun keeps its stock gun's grip, since it keeps its skeleton and animations");
+    expect(FullGunMount::GameRoot("C:\\Steam\\common\\Alive and Kicking\\aak.exe") == "C:\\Steam\\common\\Alive and Kicking" &&
+               FullGunMount::GameRoot("D:/Games/Portal 2/portal2.exe") == "D:/Games/Portal 2" &&
+               FullGunMount::GameRoot("portal2.exe").empty(),
+           true, "the full gun's folder is found beside the game's exe");
+    expect(std::string(FullGunMount::kFolder) == "VR\\full_gun" && FullGunMount::kAddSearchPathSlot == 10 &&
+               FullGunMount::kAddToHead == 0,
+           true, "the DLL mounts the launcher's folder through AddSearchPath, at the head");
     VrMenuData::Strings aakStrings;
     aakStrings.Load("C:\\nowhere\\", aak);
     expectInt(static_cast<int>(aakStrings.Count()), 0, "missing localisation files leave no texts");

@@ -8,6 +8,7 @@
 #include "sigscanner.h"
 #include "logger.h"
 #include "game_profile.h"
+#include "full_gun_mount.h"
 #include <vector>
 #include <winver.h>
 
@@ -28,6 +29,12 @@ static std::string ModuleVersion(const char *path)
            std::to_string(LOWORD(info->dwFileVersionMS)) + "." +
            std::to_string(HIWORD(info->dwFileVersionLS)) + "." +
            std::to_string(LOWORD(info->dwFileVersionLS));
+}
+
+// Called by DXVK's Direct3DCreate9(Ex) (dxvk/src/d3d9/d3d9_main.cpp); see full_gun_mount.h.
+extern "C" void Portal2VRMountFullGun()
+{
+    FullGunMount::Mount();
 }
 
 Game::Game() = default;

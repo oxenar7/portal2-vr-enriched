@@ -26,9 +26,14 @@ namespace dxvk {
 }
 
 
+// Portal 2 VR Enriched (L4D2VR/game.cpp): mounts the launcher-built full portal gun. The game calls
+// Direct3DCreate9 on its main thread before any map loads.
+extern "C" void Portal2VRMountFullGun();
+
 extern "C" {
 
   DLLEXPORT IDirect3D9* __stdcall Direct3DCreate9(UINT nSDKVersion) {
+    Portal2VRMountFullGun();
     IDirect3D9Ex* pDirect3D = nullptr;
     dxvk::CreateD3D9(false, &pDirect3D, nullptr, 0);
 
@@ -36,6 +41,7 @@ extern "C" {
   }
 
   DLLEXPORT HRESULT __stdcall Direct3DCreate9Ex(UINT nSDKVersion, IDirect3D9Ex** ppDirect3D9Ex) {
+    Portal2VRMountFullGun();
     return dxvk::CreateD3D9(true, ppDirect3D9Ex, nullptr, 0);
   }
 

@@ -3,8 +3,10 @@
 The stock first-person model (v_portalgun) is only the half of the gun a flat screen shows. In VR
 the player turns the gun over, so the launcher closes it on the player's PC: the world model
 (w_portalgun) carries the whole shape, and a recipe of our own numbers says which of its triangles
-fill the open side, where to move them so they sit just beneath the first-person model's skin, and
-which open rims get a strip down to the fill. No Valve geometry or texture is stored here: the
+fill the open side, where to move them so they sit just beneath the first-person model's skin,
+which open rims get a strip down to the fill, and which bones' faces also get a face turned inward
+(the engine never draws a face from behind, so without them any gap left between the shell and the
+fill would show the world through the gun). No Valve geometry or texture is stored here: the
 builder reads both models from the game's VPKs, checks them by hash and writes the new model.
 
 Pure Python (the frozen launcher has no numpy); only +, -, *, / are used on floats, so every PC
@@ -98,6 +100,8 @@ class Recipe:
     rim_offsets: dict      # first-person vertex -> [dx, dy, dz] to where its strip ends
     textures: list         # material per skin family for the new mesh
     outputs: dict          # suffix -> sha256 of the built file
+    both_sides_bones: list = ()  # first-person faces on these bones also get a face turned inward
+    fill_both_sides: bool = False
 
 
 def load_recipe(path: Path) -> Recipe:
@@ -105,7 +109,8 @@ def load_recipe(path: Path) -> Recipe:
     return Recipe(raw["name"], raw["sources"], raw["scale"], raw["rotation"], raw["translation"],
                   raw["fill_triangles"], {int(k): v for k, v in raw["fill_offsets"].items()},
                   {int(k): v for k, v in raw["bone_source"].items()}, raw["rim_edges"],
-                  {int(k): v for k, v in raw["rim_offsets"].items()}, raw["textures"], raw.get("outputs", {}))
+                  {int(k): v for k, v in raw["rim_offsets"].items()}, raw["textures"], raw.get("outputs", {}),
+                  list(raw.get("both_sides_bones", [])), bool(raw.get("fill_both_sides", False)))
 
 
 def recipes() -> list[Path]:
@@ -129,6 +134,24 @@ def triangles(mdl: sm.Mdl, vtx: sm.Vtx) -> list[tuple[int, int, int]]:
                     for i in range(0, len(group.indices) - 2, 3):
                         out.append(tuple(first + ids[group.indices[i + c]] for c in range(3)))
     return out
+
+
+def mesh_triangles(mdl: sm.Mdl, vtx: sm.Vtx, body: int, model: int, mesh: int) -> list[tuple[int, int, int]]:
+    """One mesh's LOD 0 triangles in file order, as VVD vertex indices."""
+    target = mdl.body_parts[body][1][model]
+    first = target.vertex_index // sm.VVD_VERTEX_SIZE + target.meshes[mesh].vertex_offset
+    out = []
+    for group in vtx.body_parts[body][model][0].meshes[mesh].strip_groups:
+        ids = [v[4] for v in group.vertices]
+        for i in range(0, len(group.indices) - 2, 3):
+            out.append(tuple(first + ids[group.indices[i + c]] for c in range(3)))
+    return out
+
+
+def _flipped(vertex: sm.Vertex) -> sm.Vertex:
+    """The same vertex facing the other way (negation is exact, so every PC gets the same bytes)."""
+    return sm.Vertex(vertex.weights, vertex.bones, vertex.num_bones, vertex.position,
+                     tuple(-c for c in vertex.normal), vertex.uv, (*(-c for c in vertex.tangent[:3]), vertex.tangent[3]))
 
 
 def _rotate(r: list, v) -> tuple[float, float, float]:
@@ -158,10 +181,9 @@ def build(recipe: Recipe, files: GameFiles) -> dict[str, bytes]:
             if end:
                 d = recipe.rim_offsets[v]
                 pos = (pos[0] + d[0], pos[1] + d[1], pos[2] + d[2])
-            normal = tuple(-c for c in src.normal) if flip else src.normal
-            tangent = (*(-c for c in src.tangent[:3]), src.tangent[3]) if flip else src.tangent
+            vertex = sm.Vertex(src.weights, src.bones, src.num_bones, pos, src.normal, src.uv, src.tangent)
             slot[key] = len(rim_vertices)
-            rim_vertices.append(sm.Vertex(src.weights, src.bones, src.num_bones, pos, normal, src.uv, tangent))
+            rim_vertices.append(_flipped(vertex) if flip else vertex)
         return slot[key]
 
     for a, b in recipe.rim_edges:
@@ -171,6 +193,14 @@ def build(recipe: Recipe, files: GameFiles) -> dict[str, bytes]:
             quad = [(b0, a0, a1), (b0, a1, b1)]
             rim_triangles += [(t[0], t[2], t[1]) for t in quad] if flip else quad
     mesh_body, mesh_model, mesh_index = 0, 0, 0
+    # The shell's inside: the gun body's faces once more, turned inward. The engine never draws a
+    # face from behind, so wherever the fill leaves a gap the player would look through the gun;
+    # with these the gap shows the gun's own surface instead.
+    if recipe.both_sides_bones:
+        inward = {i for i, bone in enumerate(v_mdl.bones) if bone in set(recipe.both_sides_bones)}
+        for a, b, c in mesh_triangles(v_mdl, v_vtx, mesh_body, mesh_model, mesh_index):
+            if any(v_vvd.vertex(v).bones[k] in inward for v in (a, b, c) for k in range(v_vvd.vertex(v).num_bones)):
+                rim_triangles.append((rim_vertex(a, False, True), rim_vertex(c, False, True), rim_vertex(b, False, True)))
     mdl_bytes, vvd_bytes, vtx_bytes = data["v_mdl"], v_vvd, v_vtx
     if rim_triangles:
         mdl_bytes, vvd_out, vtx_out = sm.add_to_mesh(mdl_bytes, v_vvd, v_vtx, mesh_body, mesh_model, mesh_index,
@@ -193,6 +223,10 @@ def build(recipe: Recipe, files: GameFiles) -> dict[str, bytes]:
         fill_vertices.append(sm.Vertex(bones.weights, bones.bones, bones.num_bones, pos,
                                        _rotate(r, src.normal), src.uv, tangent))
     fill_tris = [tuple(local[v] for v in world_tris[t]) for t in recipe.fill_triangles]
+    if recipe.fill_both_sides:  # seen through a gap from inside the gun, the fill is still there
+        count = len(fill_vertices)
+        fill_vertices += [_flipped(vertex) for vertex in fill_vertices]
+        fill_tris += [(a + count, c + count, b + count) for a, b, c in fill_tris]
     mdl_out, vvd_out, vtx_out = sm.add_mesh(mdl_bytes, vvd_bytes, vtx_bytes, mesh_body, mesh_model,
                                             fill_vertices, fill_tris, recipe.textures, checksum)
     return {".mdl": mdl_out, ".vvd": vvd_out, ".vtx": vtx_out, ".dx90.vtx": vtx_out}

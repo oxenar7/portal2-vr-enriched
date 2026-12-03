@@ -126,6 +126,43 @@ class BuildTests(unittest.TestCase):
                 stock_potato = stock.body_parts[1][1][1].vertex_index // sm.VVD_VERTEX_SIZE
                 self.assertEqual(vvd.vertices[potato_first:], stock_vvd.vertices[stock_potato:])
 
+    def test_the_body_and_the_fill_also_face_inward(self):
+        """The engine never draws a face from behind: every face of the gun body and of the fill has
+        a twin turned inward, so a gap between them shows the gun, not the world behind it."""
+        for recipe_name, game_names in RECIPE_GAMES.items():
+            with self.subTest(recipe=recipe_name):
+                try:
+                    recipe, sources, built = self._built(recipe_name, game_names[0])
+                except unittest.SkipTest:
+                    continue
+                self.assertTrue(recipe.both_sides_bones and recipe.fill_both_sides)
+                stock, stock_vvd = sm.parse_mdl(sources["v_mdl"]), sm.parse_vvd(sources["v_vvd"])
+                mdl, vvd, vtx = sm.parse_mdl(built[".mdl"]), sm.parse_vvd(built[".vvd"]), sm.parse_vtx(built[".vtx"])
+
+                def faces(model_mdl, model_vvd, model_vtx, mesh):
+                    out = set()
+                    for tri in fg.mesh_triangles(model_mdl, model_vtx, 0, 0, mesh):
+                        corners = [model_vvd.vertex(v) for v in tri]
+                        out.add(tuple((c.position, c.normal) for c in corners))
+                    return out
+
+                def turned(face):
+                    a, b, c = ((p, tuple(-x for x in n)) for p, n in face)
+                    return {(a, c, b), (c, b, a), (b, a, c)}
+
+                body = {i for i, bone in enumerate(stock.bones) if bone in recipe.both_sides_bones}
+                stock_faces = set()
+                for tri in fg.mesh_triangles(stock, sm.parse_vtx(sources["v_vtx"]), 0, 0, 0):
+                    corners = [stock_vvd.vertex(v) for v in tri]
+                    if any(c.bones[k] in body for c in corners for k in range(c.num_bones)):
+                        stock_faces.add(tuple((c.position, c.normal) for c in corners))
+                gun = faces(mdl, vvd, vtx, 0)
+                self.assertGreater(len(stock_faces), 4000)
+                self.assertTrue(all(turned(face) & gun for face in stock_faces))
+                fill = faces(mdl, vvd, vtx, len(mdl.body_parts[0][1][0].meshes) - 1)
+                self.assertEqual(len(fill), 2 * len(recipe.fill_triangles))
+                self.assertTrue(all(turned(face) & fill for face in fill))
+
     def test_vtx_round_trip_is_exact(self):
         root = _game("Portal 2")
         if root is None:

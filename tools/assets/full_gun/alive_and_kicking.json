@@ -6463,9 +6463,15 @@
   "models/weapons/w_models/portalgun/w_portalgun_orange"
  ],
  "outputs": {
-  ".mdl": "23f38ab3dee1ee0ea8a51d3af71a819f58076a20b0c5df49d771e32e97275d4c",
-  ".vvd": "fc5c2d714aaef822dfbeb9743cacc6fabb7aa895b6827de86c84b1b8b377c2e7",
-  ".vtx": "7041b798058213c908c90e35e54db646f1a80b8c28c27f654d64e99a94e388f9",
-  ".dx90.vtx": "7041b798058213c908c90e35e54db646f1a80b8c28c27f654d64e99a94e388f9"
- }
+  ".mdl": "a6faf403d62c4477c530b99c3cdcb7b40bb4efb97d191b063c2ff7d5ed71e23a",
+  ".vvd": "60ac98fd1932523ef7ffb4fa1740cf9a275337cf307a84c12ef699837669f26f",
+  ".vtx": "23627c6c70a32f0c0f4c0299c72f477711f46cc452f80beca892a18954463c96",
+  ".dx90.vtx": "23627c6c70a32f0c0f4c0299c72f477711f46cc452f80beca892a18954463c96"
+ },
+ "both_sides_bones": [
+  "ValveBiped.Base",
+  "ValveBiped.Front_Cover",
+  "ValveBiped.Front_Cover_Stop"
+ ],
+ "fill_both_sides": true
 }

@@ -58,6 +58,45 @@ inline bool ButtonWithinReach(float distance)
     return distance >= 0.0f && distance <= kButtonUseReach;
 }
 
+// PlayerUse asks PollForUseEntity every tick and presses whatever it returns, button held or not.
+// The search inside runs only in the sv_use_trace_duration window a press opens, and a pick it
+// makes closes that window. Handing over the pedestal button in every tick pressed it as soon as
+// the gun pointed at it (headset test 2026-12-03). So the button stands in only in a tick where
+// the game searched, and since the game does not close its window after a pick it did not make,
+// the rest of that window then gives nothing, as if the game had closed it.
+struct SearchRun {
+    bool searching = false;  // the game searched in the previous tick
+    bool answered = false;   // this window already gave a pick
+};
+
+enum class PedestalPick {
+    Keep,  // leave the game's answer
+    Take,  // the pedestal button is the pick
+    Drop,  // nothing: the window already gave its pick
+};
+
+// pressed: use went down in this tick (it opens a new window). gameSearched: the game's own
+// search ran in this tick. gamePicked: it found something. buttonAimed: the gun points at a
+// pedestal with its button in reach.
+inline PedestalPick PedestalPickFor(SearchRun &run, bool pressed, bool gameSearched, bool gamePicked, bool buttonAimed)
+{
+    if (!gameSearched) {
+        run = SearchRun{};
+        return PedestalPick::Keep;
+    }
+    if (pressed || !run.searching)
+        run = SearchRun{true, false};
+    if (run.answered)
+        return PedestalPick::Drop;
+    if (buttonAimed) {
+        run.answered = true;
+        return PedestalPick::Take;
+    }
+    if (gamePicked)
+        run.answered = true;
+    return PedestalPick::Keep;
+}
+
 // Bounds of what the gun's line stopped on (world axes) and how far along the line it was.
 inline bool ButtonBodyCandidate(const float mins[3], const float maxs[3], float hitDistance)
 {

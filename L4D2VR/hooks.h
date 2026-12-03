@@ -243,6 +243,10 @@ public:
 	static inline Hook<tPollForUseEntity> hkClientPollForUse;
 	// The server player whose +use search is running with the gun as its eye.
 	static inline void *m_UseAimPlayer = nullptr;
+	// True only while the game's own PollForUseEntity runs; m_UseGameSearched then records whether
+	// it searched (its FindUseEntity asks EyePosition only inside the window after a press).
+	static inline bool m_UseInGamePoll = false;
+	static inline bool m_UseGameSearched = false;
 	static inline tFindUseEntity FindUseEntity = nullptr;
 	static inline tServerTraceLine ServerTraceLine = nullptr;
 	static inline tCalcNearestPoint CalcNearestPoint = nullptr;

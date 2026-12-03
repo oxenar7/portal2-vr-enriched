@@ -1948,6 +1948,41 @@ int main()
         expect(UseTarget::ButtonWithinReach(-1.0f), false, "a negative distance is not taken");
         expect(UseTarget::ButtonWithinReach(std::nanf("")), false, "an unknown distance is not taken");
     }
+    {
+        using UseTarget::PedestalPick;
+        // PedestalPickFor(run, pressed, gameSearched, gamePicked, buttonAimed)
+        UseTarget::SearchRun run;
+        // Pointing at the pedestal without a press: the game does not search, nothing is pressed
+        // (headset test 2026-12-03 pressed it here).
+        expect(UseTarget::PedestalPickFor(run, false, false, false, true) == PedestalPick::Keep, true,
+            "an aimed pedestal is not pressed without a press");
+        expect(UseTarget::PedestalPickFor(run, false, false, false, true) == PedestalPick::Keep, true,
+            "nor in any later tick without a press");
+        // The press: the game searches and finds nothing past the rim; the button is the pick.
+        expect(UseTarget::PedestalPickFor(run, true, true, false, true) == PedestalPick::Take, true,
+            "a press on an aimed pedestal takes its button");
+        // The window stays open after a pick the game did not make: no second press.
+        expect(UseTarget::PedestalPickFor(run, false, true, false, true) == PedestalPick::Drop, true,
+            "the rest of the press's window does not press it again");
+        expect(UseTarget::PedestalPickFor(run, false, true, true, false) == PedestalPick::Drop, true,
+            "nor anything the game finds in that window");
+        expect(UseTarget::PedestalPickFor(run, false, false, false, true) == PedestalPick::Keep, true,
+            "the window ends");
+        // A press away from the pedestal, then the gun reaches it within the window, as in the game.
+        expect(UseTarget::PedestalPickFor(run, true, true, false, false) == PedestalPick::Keep, true,
+            "a press at nothing keeps the game's empty answer");
+        expect(UseTarget::PedestalPickFor(run, false, true, false, true) == PedestalPick::Take, true,
+            "the gun reaching the pedestal within the window takes the button");
+        // A second press while the first window is still open opens a new one.
+        expect(UseTarget::PedestalPickFor(run, true, true, false, true) == PedestalPick::Take, true,
+            "a quick second press takes the button again");
+        // The game's own pick is left alone and closes the window.
+        UseTarget::SearchRun own;
+        expect(UseTarget::PedestalPickFor(own, true, true, true, false) == PedestalPick::Keep, true,
+            "the game's own pick stands");
+        expect(UseTarget::PedestalPickFor(own, false, false, false, false) == PedestalPick::Keep, true,
+            "and the game closes its window itself");
+    }
     expect(UseTarget::PressUsable(0x8), false, "a tram part with only its train's directional use is no target");
     expect(UseTarget::PressUsable(0x8 | 0x10 | 0x80), false, "other caps bits beside directional use add nothing");
     expect(UseTarget::PressUsable(0x1), true, "an impulse-use button is a target");

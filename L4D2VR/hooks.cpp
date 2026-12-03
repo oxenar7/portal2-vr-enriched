@@ -1438,6 +1438,8 @@ Vector *Hooks::dEyePosition(void *ecx, void *edx, Vector *eyePos)
 	// Only inside dServerPollForUse, and only for the player it runs for.
 	if (!result || !m_UseAimPlayer || ecx != m_UseAimPlayer)
 		return result;
+	if (m_UseInGamePoll)
+		m_UseGameSearched = true;
 	switch (UseAimFor(ecx)) {
 	case UseAim::Local:
 		*result = m_VR->GetRightControllerAbsPos();
@@ -1668,16 +1670,44 @@ void __fastcall Hooks::dServerPollForUse(void* ecx, void* edx, bool basicUse, vo
 	void *const previousPlayer = m_UseAimPlayer;
 	m_VR->m_OverrideEyeAngles = true;
 	m_UseAimPlayer = ecx;
+	// The game's search reads EyePosition; the checks before it (the window after a press) do not.
+	const bool wasInGamePoll = m_UseInGamePoll;
+	m_UseInGamePoll = true;
+	m_UseGameSearched = false;
 	hkServerPollForUse.fOriginal(ecx, basicUse, useEntity, usePortal);
+	const bool gameSearched = m_UseGameSearched;
+	m_UseInGamePoll = wasInGamePoll;
 	// A button on the pedestal the gun points at is the target, though the game's search cannot
 	// see it past the pedestal's rim from a hand held below the cap. A held object stays first:
-	// a press drops it.
+	// a press drops it. It is handed over only where the game itself searched after a press
+	// (see UseTarget::PedestalPickFor): every pick returned here is pressed at once.
 	const bool local = IsLocalPlayerEntity(ecx);
 	void *const pedestalButton = local && m_VR->m_HoldTracker.Holding() ? nullptr : ButtonOnAimedBody(ecx);
-	if (pedestalButton && useEntity) {
-		*useEntity = pedestalButton;
-		if (usePortal)
-			*usePortal = nullptr;
+	static std::array<UseTarget::SearchRun, 24> searchRuns{};
+	const int playerIndex = EntityIndex ? EntityIndex(ecx) : 0;
+	if (useEntity && playerIndex > 0 && playerIndex < static_cast<int>(searchRuns.size())) {
+		switch (UseTarget::PedestalPickFor(searchRuns[playerIndex], basicUse, gameSearched, *useEntity != nullptr,
+			pedestalButton != nullptr)) {
+		case UseTarget::PedestalPick::Take: {
+			*useEntity = pedestalButton;
+			if (usePortal)
+				*usePortal = nullptr;
+			static int logLines = 0;
+			if (logLines < 40) {
+				++logLines;
+				Logger::Write(std::string("Use presses the func_button on the pedestal the gun points at (") +
+					(basicUse ? "in the tick of the press" : "later in the press's search window") + ")");
+			}
+			break;
+		}
+		case UseTarget::PedestalPick::Drop:
+			*useEntity = nullptr;
+			if (usePortal)
+				*usePortal = nullptr;
+			break;
+		case UseTarget::PedestalPick::Keep:
+			break;
+		}
 	}
 	const std::uintptr_t serverBase = m_Game->m_BaseServer;
 	if (useEntity && *useEntity && UnseenModelEntity(*useEntity, serverBase)) {

@@ -37,6 +37,7 @@
 #include "../L4D2VR/material_abi.h"
 #include "../L4D2VR/shadow_depth_reuse.h"
 #include "../L4D2VR/gun_anchor.h"
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdlib>
@@ -2768,6 +2769,18 @@ int main()
            &GunModels::Choose(true, 12345, GunModels::kAliveAndKicking) == &GunModels::kAliveAndKicking &&
            &GunModels::Choose(false, -1964506577, GunModels::kPortal2) == &GunModels::kPortal2,
            true, "a known loaded model wins; an unknown or unread one keeps the game's grip");
+    // tools/full_gun.py tags the stock checksum with XOR 0x4C4C5546 ("FULL")
+    const auto fullTag = [](std::int32_t stock) {
+        return static_cast<std::int32_t>(static_cast<std::uint32_t>(stock) ^ 0x4C4C5546u);
+    };
+    expect(GunModels::Find(fullTag(GunModels::kPortal2.checksum)) == &GunModels::kPortal2Full &&
+               GunModels::Find(fullTag(GunModels::kAliveAndKicking.checksum)) == &GunModels::kAliveAndKickingFull,
+           true, "the launcher's full guns are found by the tagged stock checksum");
+    expect(std::equal(GunModels::kPortal2Full.shift, GunModels::kPortal2Full.shift + 3, GunModels::kPortal2.shift) &&
+               std::equal(GunModels::kAliveAndKickingFull.shift, GunModels::kAliveAndKickingFull.shift + 3,
+                          GunModels::kAliveAndKicking.shift) &&
+               std::equal(GunModels::kPortal2Full.turn, GunModels::kPortal2Full.turn + 3, GunModels::kPortal2.turn),
+           true, "a full gun keeps its stock gun's grip, since it keeps its skeleton and animations");
     VrMenuData::Strings aakStrings;
     aakStrings.Load("C:\\nowhere\\", aak);
     expectInt(static_cast<int>(aakStrings.Count()), 0, "missing localisation files leave no texts");

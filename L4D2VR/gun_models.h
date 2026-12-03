@@ -45,7 +45,16 @@ inline constexpr Model kPortalStoriesMel{1942580893, "Portal Stories: Mel", {3.5
 inline constexpr Model kVrGunModel{-1964506577, "Portal VR Gun Model", {-7.3f, -8.2f, 11.35f},
     {0.0f, 0.0f, 0.0f}, nullptr};
 
-inline constexpr const Model *kKnown[] = {&kPortal2, &kAliveAndKicking, &kPortalStoriesMel, &kVrGunModel};
+// The full guns the launcher builds from the game's own models (tools/full_gun.py): the stock gun
+// with its open underside closed, so the same skeleton, animations and grip. Their checksum is
+// the stock one XOR 0x4C4C5546 ("FULL").
+inline constexpr Model kPortal2Full{-697135103, "Portal 2 (full gun built by the launcher)",
+    {0.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, nullptr};
+inline constexpr Model kAliveAndKickingFull{1438489252, "Portal: Alive & Kicking (full gun built by the launcher)",
+    {6.0f, -1.0f, 0.0f}, {0.0f, 0.0f, 0.0f}, nullptr};
+
+inline constexpr const Model *kKnown[] = {&kPortal2, &kAliveAndKicking, &kPortalStoriesMel, &kVrGunModel,
+    &kPortal2Full, &kAliveAndKickingFull};
 
 inline const Model *Find(std::int32_t checksum)
 {

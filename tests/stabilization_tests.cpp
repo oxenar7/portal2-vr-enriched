@@ -1941,6 +1941,12 @@ int main()
         expect(UseTarget::ButtonOnBody("func_button"), true, "a func_button on the pedestal takes the aim");
         expect(UseTarget::ButtonOnBody("prop_weighted_cube"), false, "a cube left on a pedestal does not");
         expect(UseTarget::ButtonOnBody(nullptr), false, "an unnamed entity does not");
+        // From the hand, the 2026-12-03 headset test logged the buttons 41 to 110 units away.
+        expect(UseTarget::ButtonWithinReach(41.0f), true, "a pedestal button in front of the player is taken");
+        expect(UseTarget::ButtonWithinReach(100.0f), true, "the game's own 100-unit reach still counts");
+        expect(UseTarget::ButtonWithinReach(110.0f), false, "a button past the game's reach is not taken");
+        expect(UseTarget::ButtonWithinReach(-1.0f), false, "a negative distance is not taken");
+        expect(UseTarget::ButtonWithinReach(std::nanf("")), false, "an unknown distance is not taken");
     }
     expect(UseTarget::PressUsable(0x8), false, "a tram part with only its train's directional use is no target");
     expect(UseTarget::PressUsable(0x8 | 0x10 | 0x80), false, "other caps bits beside directional use add nothing");

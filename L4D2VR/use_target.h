@@ -37,15 +37,26 @@ inline bool HiddenBehindHit(float hitDistance, float pickDistance)
 
 // Portal Reloaded's pedestal buttons are two entities: a solid prop_dynamic pedestal
 // (switch002.mdl) that nothing can use, and on its cap an 8x8x5-unit func_button that takes the
-// press. A head finds the button with the use search's 32-unit hull sweeps; the gun's line
-// stops on the pedestal, so only a steep, slightly high aim pressed it (headset test
-// 2026-12-02). When the line stops on a small body like that, the use search aims at a
-// func_button resting on its top instead, so the whole pedestal answers, as a prop_button does.
-// Valve's buttons are usable props and never take this path.
+// press. The button sits sunk in the pedestal's 46-unit box, its top half a unit above it. A head
+// at 64 units looks down on it; a gun held below the cap does not, so the game's search, which
+// needs a clear line to what it picks, refused it from any natural hold (headset tests
+// 2026-12-02 and, after only steering that search, 2026-12-03). When the gun's line stops on a
+// small body like that, the func_button resting on its top is the use target itself, so the
+// whole pedestal answers, as a prop_button does. Valve's buttons are usable props and never take
+// this path.
 inline constexpr float kButtonBodyMaxSide = 96.0f;  // larger than any pedestal, smaller than a room
-inline constexpr float kButtonBodyReach = 96.0f;    // the game still applies its own 80-unit reach
+inline constexpr float kButtonBodyReach = 96.0f;    // how far along the gun's line the pedestal may be
 inline constexpr float kButtonProbeAbove = 24.0f;   // the probe starts this far above the body
 inline constexpr float kButtonProbeBelow = 12.0f;   // and ends this far inside its top
+// The game takes anything usable within 100 units of the eye (its cone search's radius); the
+// button on the pedestal is taken within the same distance of the gun.
+inline constexpr float kButtonUseReach = 100.0f;
+
+// Distance from the gun to the nearest point of the button on the pedestal.
+inline bool ButtonWithinReach(float distance)
+{
+    return distance >= 0.0f && distance <= kButtonUseReach;
+}
 
 // Bounds of what the gun's line stopped on (world axes) and how far along the line it was.
 inline bool ButtonBodyCandidate(const float mins[3], const float maxs[3], float hitDistance)
@@ -67,8 +78,8 @@ inline void ButtonProbe(const float mins[3], const float maxs[3], float start[3]
     end[2] = maxs[2] - kButtonProbeBelow;
 }
 
-// Only a func_button resting on the body takes the aim: a cube left on a pedestal or a floor
-// button stays where the line points.
+// Only a func_button resting on the body becomes the target: a cube left on a pedestal or a
+// floor button stays where the line points.
 inline bool ButtonOnBody(const char *className)
 {
     return className && std::strcmp(className, "func_button") == 0;

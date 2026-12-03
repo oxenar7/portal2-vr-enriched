@@ -1565,17 +1565,16 @@ static void ServerClassName(const void *entity, char (&className)[32])
 	className[sizeof(className) - 1] = 0;
 }
 
-// When the gun's line stops on a small body nothing can use, and a func_button rests on its top
-// (Reloaded's pedestals, see UseTarget::ButtonBodyCandidate), the angles from the gun to that
-// button. Call only while dServerPollForUse has the gun answering for this player's eyes and
-// before it steers them.
-static bool AimAtButtonOnBody(void *player, QAngle *aim)
+// When the gun's line stops on a small body nothing can use, and a func_button within reach rests
+// on its top (Reloaded's pedestals, see UseTarget::ButtonBodyCandidate), that button.
+// Call only while dServerPollForUse has the gun answering for this player's eyes.
+static void *ButtonOnAimedBody(void *player)
 {
-	if (!Hooks::ServerTraceLine || !Hooks::CalcNearestPoint || !player || !aim)
-		return false;
+	if (!Hooks::ServerTraceLine || !Hooks::CalcNearestPoint || !player)
+		return nullptr;
 	Vector eye;
 	if (!Hooks::dEyePosition(player, nullptr, &eye))
-		return false;
+		return nullptr;
 	Vector forward, right, up;
 	QAngle::AngleVectors(Hooks::dEyeAngles(player, nullptr), &forward, &right, &up);
 	// trace_t: endpos at +0x0C, startsolid at +0x37, m_pEnt at +0x4C.
@@ -1583,7 +1582,7 @@ static bool AimAtButtonOnBody(void *player, QAngle *aim)
 	Hooks::ServerTraceLine(eye, eye + forward * 1024.0f, 0x600400B, player, 0, line);
 	void *const body = *reinterpret_cast<void **>(line + 0x4C);
 	if (!body || line[0x37] || UseTarget::PressUsable(ServerObjectCaps(body)))
-		return false;
+		return nullptr;
 	const Vector hit = *reinterpret_cast<const Vector *>(line + 0x0C);
 	// The body's extent along each world axis: its nearest points to places far off each side.
 	unsigned char *const collision = static_cast<unsigned char *>(body) + 0xE8;
@@ -1598,7 +1597,7 @@ static bool AimAtButtonOnBody(void *player, QAngle *aim)
 		}
 	}
 	if (!UseTarget::ButtonBodyCandidate(mins, maxs, VectorLength(hit - eye)))
-		return false;
+		return nullptr;
 	float start[3], end[3];
 	UseTarget::ButtonProbe(mins, maxs, start, end);
 	// The probe ignores the body, so a button sunk into the pedestal's box is still found.
@@ -1606,30 +1605,33 @@ static bool AimAtButtonOnBody(void *player, QAngle *aim)
 	Hooks::ServerTraceLine(Vector(start[0], start[1], start[2]), Vector(end[0], end[1], end[2]), 0x600400B, body, 0, probe);
 	void *const button = *reinterpret_cast<void **>(probe + 0x4C);
 	if (!button || button == body || probe[0x37] || !UseTarget::PressUsable(ServerObjectCaps(button)))
-		return false;
+		return nullptr;
 	char className[32];
 	ServerClassName(button, className);
 	if (!UseTarget::ButtonOnBody(className))
-		return false;
-	// Just under the top the probe met, so the gun's line reaches the button itself.
-	Vector target = *reinterpret_cast<const Vector *>(probe + 0x0C);
-	target.z -= 1.0f;
-	QAngle::VectorAngles(target - eye, *aim);
+		return nullptr;
+	Vector nearest;
+	Hooks::CalcNearestPoint(static_cast<unsigned char *>(button) + 0xE8, eye, &nearest);
+	const float distance = VectorLength(nearest - eye);
+	const bool reached = UseTarget::ButtonWithinReach(distance);
 
-	static void *loggedButton = nullptr;
+	// Each button once as taken and once as out of reach, so a headset test shows both.
+	static void *loggedTaken = nullptr;
+	static void *loggedFar = nullptr;
 	static int logLines = 0;
-	if (button != loggedButton && logLines < 20) {
-		loggedButton = button;
+	void *&logged = reached ? loggedTaken : loggedFar;
+	if (button != logged && logLines < 40) {
+		logged = button;
 		++logLines;
 		char bodyClass[32];
 		ServerClassName(body, bodyClass);
-		char text[200];
-		std::snprintf(text, sizeof(text), "Use aims at a func_button on the %s the gun points at (%.0f units away, body %.0fx%.0fx%.0f)",
-			bodyClass[0] ? bodyClass : "entity", VectorLength(target - eye),
+		char text[220];
+		std::snprintf(text, sizeof(text), "Use %s the func_button on the %s the gun points at (%.0f units from the gun, reach %.0f; body %.0fx%.0fx%.0f)",
+			reached ? "takes" : "cannot reach", bodyClass[0] ? bodyClass : "entity", distance, UseTarget::kButtonUseReach,
 			maxs[0] - mins[0], maxs[1] - mins[1], maxs[2] - mins[2]);
 		Logger::Write(text);
 	}
-	return true;
+	return reached ? button : nullptr;
 }
 
 // The gun's straight ray with the server's collision, for the gunless ring: the client never
@@ -1664,38 +1666,41 @@ void __fastcall Hooks::dServerPollForUse(void* ecx, void* edx, bool basicUse, vo
 		return hkServerPollForUse.fOriginal(ecx, basicUse, useEntity, usePortal);
 	const bool wasOverriding = m_VR->m_OverrideEyeAngles;
 	void *const previousPlayer = m_UseAimPlayer;
-	const bool wasSteered = m_UseAimSteered;
-	const QAngle previousSteer = m_UseAimSteer;
 	m_VR->m_OverrideEyeAngles = true;
 	m_UseAimPlayer = ecx;
-	m_UseAimSteered = false;
-	QAngle steer;
-	if (AimAtButtonOnBody(ecx, &steer)) {
-		m_UseAimSteer = steer;
-		m_UseAimSteered = true;
-	}
 	hkServerPollForUse.fOriginal(ecx, basicUse, useEntity, usePortal);
+	// A button on the pedestal the gun points at is the target, though the game's search cannot
+	// see it past the pedestal's rim from a hand held below the cap. A held object stays first:
+	// a press drops it.
+	const bool local = IsLocalPlayerEntity(ecx);
+	void *const pedestalButton = local && m_VR->m_HoldTracker.Holding() ? nullptr : ButtonOnAimedBody(ecx);
+	if (pedestalButton && useEntity) {
+		*useEntity = pedestalButton;
+		if (usePortal)
+			*usePortal = nullptr;
+	}
 	const std::uintptr_t serverBase = m_Game->m_BaseServer;
 	if (useEntity && *useEntity && UnseenModelEntity(*useEntity, serverBase)) {
-		if (IsLocalPlayerEntity(ecx))
+		if (local)
 			m_VR->NoteUnseenUseTarget(*useEntity);
 		*useEntity = nullptr;
 	}
 	// Picks through a portal keep the game's own search; the straight ray cannot judge them.
-	if (useEntity && *useEntity && !(usePortal && *usePortal) && !GunRayReaches(ecx, *useEntity)) {
+	if (useEntity && *useEntity && *useEntity != pedestalButton && !(usePortal && *usePortal) &&
+		!GunRayReaches(ecx, *useEntity)) {
 		*useEntity = nullptr;
-		if (IsLocalPlayerEntity(ecx))
+		if (local)
 			m_VR->NoteControllerUseDropped();
 	}
-	if (FindUseEntity && IsLocalPlayerEntity(ecx)) {
+	if (FindUseEntity && local) {
 		// What a press would act on right now: the aim line and the gun hand show it.
 		void *portal = nullptr;
-		void *hover = useEntity && *useEntity ? *useEntity : FindUseEntity(ecx, &portal);
+		void *hover = useEntity && *useEntity ? *useEntity : pedestalButton ? pedestalButton : FindUseEntity(ecx, &portal);
 		if (hover && UnseenModelEntity(hover, serverBase)) {
 			m_VR->NoteUnseenUseTarget(hover);
 			hover = nullptr;
 		}
-		if (hover && !portal && !GunRayReaches(ecx, hover))
+		if (hover && hover != pedestalButton && !portal && !GunRayReaches(ecx, hover))
 			hover = nullptr;
 		if (hover) {
 			const int caps = ServerObjectCaps(hover);
@@ -1710,12 +1715,8 @@ void __fastcall Hooks::dServerPollForUse(void* ecx, void* edx, bool basicUse, vo
 			}
 		}
 		m_VR->NoteUseHover(hover);
-		// The ring shows where the gun really points, not where the use search was steered.
-		m_UseAimSteered = false;
 		NoteServerAim(ecx);
 	}
-	m_UseAimSteered = wasSteered;
-	m_UseAimSteer = previousSteer;
 	m_UseAimPlayer = previousPlayer;
 	if (!wasOverriding)
 		m_VR->m_OverrideEyeAngles = false;
@@ -2488,8 +2489,6 @@ void __fastcall Hooks::dFloorButtonUnpress(void* ecx, void* edx, void* pActivato
 QAngle& __fastcall Hooks::dEyeAngles(void* ecx, void* edx) {
 	if (!RuntimePublished()) return hkEyeAngles.fOriginal(ecx);
 	if (m_VR->m_OverrideEyeAngles) {
-		if (m_UseAimSteered && ecx == m_UseAimPlayer)
-			return m_UseAimSteer;
 		int localIndex = m_Game->m_EngineClient->GetLocalPlayer();
 		int index = EntityIndex(ecx);
 		if (!ValidPlayerSlot(m_Game, index)) return hkEyeAngles.fOriginal(ecx);

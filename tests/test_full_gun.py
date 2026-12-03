@@ -6,7 +6,12 @@ import json
 import os
 import unittest
 
+from tempfile import TemporaryDirectory
+from unittest import mock
+
 from tools import full_gun as fg
+from tools import full_gun_install as install
+from tools import games
 from tools import source_model as sm
 
 STEAM_COMMON = Path(os.environ.get("PORTAL2VR_STEAM_COMMON",
@@ -135,6 +140,62 @@ class BuildTests(unittest.TestCase):
                 self.skipTest("Portal 2 does not have the stock models")
             rewrite = sm.write_vtx(sm.parse_vtx(data)) if role.endswith("vtx") else sm.write_vvd(sm.parse_vvd(data))
             self.assertEqual(rewrite, data, role)
+
+
+class InstallTests(unittest.TestCase):
+    """The gun is one VPK of our own in the game's addons folder; nothing else is touched."""
+
+    BUILT = {".mdl": b"m" * 40, ".vvd": b"v" * 30, ".vtx": b"x" * 20, ".dx90.vtx": b"x" * 20}
+
+    def _fake_build(self, root):
+        return fg.load_recipe(fg.RECIPE_DIR / "portal2.json"), dict(self.BUILT)
+
+    def test_install_update_and_remove(self):
+        with TemporaryDirectory() as folder, mock.patch.object(fg, "build_for_game", self._fake_build):
+            root = Path(folder)
+            game = games.PORTAL2
+            self.assertIn("built", install.sync(root, game, True))
+            vpk = install.target(root, game)
+            self.assertEqual(vpk, root / "portal2" / "addons" / "portal2vr_full_gun.vpk")
+            entries = sm.Vpk(vpk).entries
+            self.assertEqual(set(entries), {"models/weapons/v_portalgun" + s for s in self.BUILT})
+            self.assertEqual(sm.Vpk(vpk).read("models/weapons/v_portalgun.mdl"), self.BUILT[".mdl"])
+            self.assertEqual(install.sync(root, game, True), "", "an unchanged gun is not rewritten")
+            self.assertIn("removed", install.sync(root, game, False))
+            self.assertFalse(vpk.exists())
+            self.assertFalse(vpk.parent.exists(), "the addons folder goes when we emptied it")
+
+    def test_other_addons_stay(self):
+        with TemporaryDirectory() as folder, mock.patch.object(fg, "build_for_game", self._fake_build):
+            root = Path(folder)
+            other = root / "portal2" / "addons" / "someone_elses.vpk"
+            other.parent.mkdir(parents=True)
+            other.write_bytes(b"theirs")
+            install.sync(root, games.PORTAL2, True)
+            self.assertTrue(install.remove(root, games.PORTAL2))
+            self.assertEqual(other.read_bytes(), b"theirs")
+
+    def test_a_foreign_file_at_our_name_is_never_replaced(self):
+        with TemporaryDirectory() as folder, mock.patch.object(fg, "build_for_game", self._fake_build):
+            root = Path(folder)
+            vpk = install.target(root, games.PORTAL2)
+            vpk.parent.mkdir(parents=True)
+            vpk.write_bytes(sm.write_vpk({"materials/x.vmt": b"theirs"}))
+            with self.assertRaises(RuntimeError):
+                install.sync(root, games.PORTAL2, True)
+            with self.assertRaises(RuntimeError):
+                install.remove(root, games.PORTAL2)
+            self.assertEqual(sm.Vpk(vpk).read("materials/x.vmt"), b"theirs")
+
+    def test_mel_and_unknown_guns_are_left_alone(self):
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            with mock.patch.object(fg, "build_for_game", self._fake_build):
+                self.assertEqual(install.sync(root, games.PORTAL_STORIES_MEL, True), "")
+            self.assertFalse(install.target(root, games.PORTAL_STORIES_MEL).exists())
+            with mock.patch.object(fg, "build_for_game", lambda root: None):
+                self.assertIn("keeps its own gun", install.sync(root, games.PORTAL2, True))
+            self.assertFalse(install.target(root, games.PORTAL2).exists())
 
 
 if __name__ == "__main__":

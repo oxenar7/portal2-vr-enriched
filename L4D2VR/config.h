@@ -62,6 +62,7 @@ struct ConfigSnapshot {
     float hudFollowDeadzoneDegrees = 10.0f;
     float hudFollowSpeed = 8.0f;
     float hudCaptionOpacityBoost = 3.0f;
+    bool fullGunModel = true; // the launcher installs its full gun; the mod only reports it
     bool binocularZoom = true;
     float zoomMagnification = 3.0f;
     float zoomWindowWidthMeters = 0.8f;
@@ -307,6 +308,7 @@ inline ConfigParseResult ParseConfig(std::istream &stream, const ConfigSnapshot 
     readFloat("HUDFollowDeadzoneDegrees", result.value.hudFollowDeadzoneDegrees, 0.0f, 60.0f);
     readFloat("HUDFollowSpeed", result.value.hudFollowSpeed, 1.0f, 20.0f);
     readFloat("HUDCaptionOpacityBoost", result.value.hudCaptionOpacityBoost, 1.0f, 4.0f);
+    readBool("FullGunModel", result.value.fullGunModel);
     readBool("BinocularZoom", result.value.binocularZoom);
     readFloat("ZoomMagnification", result.value.zoomMagnification, 1.5f, 8.0f);
     readFloat("ZoomWindowWidthMeters", result.value.zoomWindowWidthMeters, 0.3f, 1.5f);

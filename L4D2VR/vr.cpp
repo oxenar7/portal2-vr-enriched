@@ -4008,7 +4008,8 @@ void VR::UpdateGunModel()
         ", grip shift " + std::to_string(chosen.shift[0]) + "," + std::to_string(chosen.shift[1]) + "," +
         std::to_string(chosen.shift[2]) + ", turn " + std::to_string(chosen.turn[0]) + "," +
         std::to_string(chosen.turn[1]) + "," + std::to_string(chosen.turn[2]) +
-        (chosen.armsMaterial ? std::string(", arms hidden") : std::string()));
+        (chosen.armsMaterial ? std::string(", arms hidden") : std::string()) +
+        (m_Config.fullGunModel ? "; FullGunModel=true" : "; FullGunModel=false"));
 }
 
 bool VR::WriteMenuSettings(const VrSettings::Overrides &overrides)

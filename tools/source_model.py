@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from pathlib import Path
 import struct
+import zlib
 
 
 class UnsupportedModel(ValueError):
@@ -86,6 +87,35 @@ class Vpk:
         if len(data) != len(entry.preload) + entry.length:
             raise UnsupportedModel(f"Truncated VPK entry {name} in {self.path}")
         return data
+
+
+def write_vpk(files: dict[str, bytes]) -> bytes:
+    """A single-file version 1 VPK (data stored after the directory tree, as addon VPKs are)."""
+    tree: dict[str, dict[str, list[tuple[str, bytes]]]] = {}
+    for full, payload in sorted(files.items()):
+        path = full.replace("\\", "/").lower()
+        folder, _, filename = path.rpartition("/")
+        stem, dot, extension = filename.rpartition(".")
+        if not dot:
+            stem, extension = filename, ""
+        if not stem or "\0" in path:
+            raise ValueError(f"Invalid VPK path: {full}")
+        tree.setdefault(extension or " ", {}).setdefault(folder or " ", []).append((stem, payload))
+    directory = bytearray()
+    data = bytearray()
+    for extension, folders in tree.items():
+        directory += extension.encode("latin-1") + b"\0"
+        for folder, entries in folders.items():
+            directory += folder.encode("latin-1") + b"\0"
+            for stem, payload in entries:
+                directory += stem.encode("latin-1") + b"\0"
+                directory += struct.pack("<IHHIIH", zlib.crc32(payload) & 0xFFFFFFFF, 0, VPK_IN_DIRECTORY,
+                                         len(data), len(payload), 0xFFFF)
+                data += payload
+            directory += b"\0"
+        directory += b"\0"
+    directory += b"\0"
+    return struct.pack("<III", VPK_SIGNATURE, 1, len(directory)) + bytes(directory) + bytes(data)
 
 
 # --- MDL -----------------------------------------------------------------------------------

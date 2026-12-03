@@ -13,13 +13,13 @@ from tkinter import filedialog, font as tkfont, messagebox, ttk
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     from tools import games, launcher_art as art, launcher_settings as settings, test_launcher_core as core
-    from tools import launcher_update as update
+    from tools import full_gun_install, launcher_update as update
     from tools.test_launcher import game_is_running
     from tools.launcher_paths import application_root, prepare_frozen_process
     from tools.steam_paths import find_game, find_installation
 else:
     from . import games, launcher_art as art, launcher_settings as settings, test_launcher_core as core
-    from . import launcher_update as update
+    from . import full_gun_install, launcher_update as update
     from .test_launcher import game_is_running
     from .launcher_paths import application_root, prepare_frozen_process
     from .steam_paths import find_game, find_installation
@@ -976,7 +976,7 @@ class Launcher:
         y = self._text(c, px(2), 0, width, f"These settings are for {self.selected.name} only; each game keeps "
                        "its own.", "help", MUTED) + px(12)
         for item, control in page.rows:
-            if not settings.visible(item, values, advanced):
+            if not settings.visible(item, values, advanced, self.selected.key):
                 control.hide()
                 continue
             if item.group != group:
@@ -1501,8 +1501,18 @@ class Launcher:
             self.taken.pop(game.key, None)
             self._write(*self._snapshot())
         self.ingame[game.key] = {}
+        self.gun_note = self._sync_full_gun(folder, game, snapshot[1]["values"][game.key])
         self._refresh_install()
         self._changed()
+
+    @staticmethod
+    def _sync_full_gun(folder, game, values):
+        """The full gun is a convenience: when it cannot be built the game still starts, with its
+        own gun, and the status line says why."""
+        try:
+            return full_gun_install.sync(folder, game, values.get("FullGunModel") == "true")
+        except (OSError, ValueError, RuntimeError) as error:
+            return f"The full 3D portal gun was not installed: {error}"
 
     def apply(self):
         """Install the mod with the open game's settings without starting it."""
@@ -1511,8 +1521,9 @@ class Launcher:
             if snapshot is None:
                 return
             self._stage(snapshot)
-            self.status_var.set(f"Mod and settings installed in {self.selected.name}. "
-                                "Your original files stay backed up.")
+            self.status_var.set(" ".join(filter(None, (
+                f"Mod and settings installed in {self.selected.name}. Your original files stay backed up.",
+                self.gun_note))))
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
             self._error(self._friendly(error) if isinstance(error, ValueError) else error)
         except Exception as error:  # noqa: BLE001 - see _unexpected
@@ -1535,7 +1546,8 @@ class Launcher:
             steam = Path(snapshot[0]["steam_exe"])
             game = self.selected
             subprocess.Popen(core.build_steam_command(steam, game.app_id), cwd=str(steam.parent))
-            self.status_var.set(f"{game.name} is starting through Steam; SteamVR opens with it.")
+            self.status_var.set(" ".join(filter(None, (
+                f"{game.name} is starting through Steam; SteamVR opens with it.", self.gun_note))))
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
             if staged:
                 error = RuntimeError(f"Steam launch failed: {error}. Mod files and backups are retained; "
@@ -1561,7 +1573,13 @@ class Launcher:
                                        f"\n{game}\n\nYour settings and the backup are kept.", parent=self.root):
                 return
             core.restore_install(game, state_path)
-            self.status_var.set("Original files restored. Your settings and the backup are kept.")
+            gun = ""
+            try:
+                if full_gun_install.remove(game, games.detect(game)):
+                    gun = " The full 3D portal gun was removed."
+            except (OSError, ValueError, RuntimeError) as error:
+                gun = f" The full 3D portal gun could not be removed: {error}"
+            self.status_var.set("Original files restored. Your settings and the backup are kept." + gun)
         except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as error:
             self._error(error)
         except Exception as error:  # noqa: BLE001 - see _unexpected

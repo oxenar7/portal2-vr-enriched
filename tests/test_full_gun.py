@@ -143,8 +143,7 @@ class BuildTests(unittest.TestCase):
 
 
 class InstallTests(unittest.TestCase):
-    """The gun is loose files of our own under VR/full_gun, which the DLL mounts; nothing else is
-    touched."""
+    """The gun is one VPK of our own in VR/full_gun, which the DLL mounts; nothing else is touched."""
 
     BUILT = {".mdl": b"m" * 40, ".vvd": b"v" * 30, ".vtx": b"x" * 20, ".dx90.vtx": b"x" * 20}
 
@@ -155,12 +154,10 @@ class InstallTests(unittest.TestCase):
         temporary = TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
+        self.vpk = self.root / "VR" / "full_gun" / "pak01_dir.vpk"
 
     def _fake_build(self, root):
         return fg.load_recipe(fg.RECIPE_DIR / "portal2.json"), dict(self.BUILT)
-
-    def _gun(self, suffix):
-        return self.root / "VR" / "full_gun" / "models" / "weapons" / ("v_portalgun" + suffix)
 
     def _tree(self):
         return {p.relative_to(self.root).as_posix(): p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
@@ -168,14 +165,16 @@ class InstallTests(unittest.TestCase):
     def test_install_update_and_remove(self):
         game = games.PORTAL2
         self.assertIn("built", install.sync(self.root, game, True))
+        pack = sm.Vpk(self.vpk)
+        self.assertEqual(set(pack.entries), {"models/weapons/v_portalgun" + s for s in self.BUILT})
         for suffix, payload in self.BUILT.items():
-            self.assertEqual(self._gun(suffix).read_bytes(), payload, suffix)
+            self.assertEqual(pack.read("models/weapons/v_portalgun" + suffix), payload, suffix)
         self.assertTrue((self.root / "VR" / "full_gun" / install.MARKER).is_file())
         self.assertTrue(install.installed(self.root))
         self.assertEqual(install.sync(self.root, game, True), "", "an unchanged gun is not rewritten")
         self.BUILT = dict(self.BUILT, **{".vvd": b"w" * 30})
         self.assertIn("built", install.sync(self.root, game, True), "a new build replaces the old")
-        self.assertEqual(self._gun(".vvd").read_bytes(), b"w" * 30)
+        self.assertEqual(sm.Vpk(self.vpk).read("models/weapons/v_portalgun.vvd"), b"w" * 30)
         self.assertIn("removed", install.sync(self.root, game, False))
         self.assertEqual(list(self.root.iterdir()), [], "our folders go, VR/ too when it is empty")
         self.assertEqual(install.sync(self.root, game, False), "")
@@ -188,7 +187,7 @@ class InstallTests(unittest.TestCase):
             (self.root / name).parent.mkdir(parents=True, exist_ok=True)
             (self.root / name).write_bytes(payload)
         install.sync(self.root, game, True)
-        self.assertTrue(self._gun(".mdl").is_file())
+        self.assertTrue(self.vpk.is_file())
         self.assertTrue(install.remove(self.root, game))
         self.assertEqual(self._tree(), files)
         self.assertFalse((self.root / "VR" / "full_gun").exists())
@@ -197,19 +196,26 @@ class InstallTests(unittest.TestCase):
         game = games.PORTAL_RELOADED
         install.sync(self.root, game, True)
         notes = self.root / "VR" / "full_gun" / "notes.txt"
-        other = self._gun("_custom.mdl")
         notes.write_bytes(b"user's")
-        other.write_bytes(b"theirs")
         self.assertTrue(install.remove(self.root, game))
         self.assertEqual(notes.read_bytes(), b"user's")
-        self.assertEqual(other.read_bytes(), b"theirs")
-        self.assertFalse(self._gun(".mdl").exists())
+        self.assertFalse(self.vpk.exists())
         self.assertFalse((self.root / "VR" / "full_gun" / install.MARKER).exists())
+
+    def test_a_vpk_of_someone_else_at_our_place_is_never_touched(self):
+        game = games.PORTAL2
+        theirs = sm.write_vpk({"materials/x.vmt": b"theirs"})
+        self.vpk.parent.mkdir(parents=True)
+        self.vpk.write_bytes(theirs)
+        with self.assertRaises(RuntimeError):
+            install.sync(self.root, game, True)
+        self.assertFalse(install.remove(self.root, game))
+        self.assertEqual(self.vpk.read_bytes(), theirs)
 
     def test_leftovers_of_an_interrupted_write_are_removed(self):
         game = games.THINKING_WITH_TIME_MACHINE
         install.sync(self.root, game, True)
-        self._gun(".mdl.abc123.tmp").write_bytes(b"half")
+        (self.root / "VR" / "full_gun" / "pak01_dir.vpk.abc123.tmp").write_bytes(b"half")
         (self.root / "VR" / "full_gun" / (install.MARKER + ".x.tmp")).write_bytes(b"half")
         self.assertTrue(install.remove(self.root, game))
         self.assertEqual(list(self.root.iterdir()), [])
@@ -229,8 +235,8 @@ class InstallTests(unittest.TestCase):
         header = (Path(__file__).resolve().parents[1] / "L4D2VR" / "full_gun_mount.h").read_text(encoding="utf-8")
         self.assertIn(r'kFolder = "VR\\full_gun"', header)
         self.assertEqual(install.FOLDER, Path("VR") / "full_gun")
-        self.assertIn(r'kModel = "models\\weapons\\v_portalgun.mdl"', header)
-        self.assertEqual(install.ENTRY_STEM + ".mdl", "models/weapons/v_portalgun.mdl")
+        self.assertIn('kPack = "pak01_dir.vpk"', header)
+        self.assertEqual(install.VPK_NAME, "pak01_dir.vpk")
 
 
 if __name__ == "__main__":

@@ -6,17 +6,19 @@
 
 #include "logger.h"
 
-// The launcher writes the full 3D portal gun (setting FullGunModel) as loose files under VR\full_gun
-// in the game's folder (tools/full_gun_install.py) and deletes them when the setting is off. The
-// game's own folders cannot carry it: every supported engine mounts only portal2_dlc<N> folders (the
-// name is fixed in filesystem_stdio.dll), below the mod's folder, and Alive & Kicking keeps its gun in
-// that mod folder (checked 2026-12-03). So the DLL mounts VR\full_gun at the head of the GAME search
-// path. It does so from Direct3DCreate9, on the game's main thread, as the engine mounts paths of its
-// own at run time, and before any map loads the gun.
+// The launcher writes the full 3D portal gun (setting FullGunModel) as one VPK of its own,
+// VR\full_gun\pak01_dir.vpk in the game's folder (tools/full_gun_install.py), and deletes it when the
+// setting is off. The game's own folders cannot carry it: every supported engine mounts only
+// portal2_dlc<N> folders (the name is fixed in filesystem_stdio.dll), below the mod's folder, and
+// Alive & Kicking keeps its gun in that mod folder. Loose files lose to any VPK wherever it is
+// mounted. So the DLL mounts VR\full_gun at the head of the GAME search path, which mounts the VPK in
+// it first (checked 2026-12-03 in Reloaded: the full gun's checksum in the game's memory). It does
+// so from Direct3DCreate9, on the game's main thread, as the engine mounts paths of its own at run
+// time, and before any map loads the gun.
 namespace FullGunMount {
 
 inline constexpr const char *kFolder = "VR\\full_gun";
-inline constexpr const char *kModel = "models\\weapons\\v_portalgun.mdl";
+inline constexpr const char *kPack = "pak01_dir.vpk";
 // filesystem_stdio.dll's IFileSystem: AddSearchPath(path, pathID, addType) is slot 10 (IAppSystem's
 // eight, IsSteam, MountSteamContent), and it takes three arguments (ret 0Ch), in the
 // filesystem_stdio.dll of Portal 2, Alive & Kicking, Mel, Reloaded and Time Machine (checked
@@ -68,8 +70,8 @@ inline void Mount()
         if (!length || length >= MAX_PATH)
             return Detail::Note("Full 3D portal gun: the game's folder is unknown; the game's own gun stays");
         const std::string folder = GameRoot(exe) + "\\" + kFolder;
-        const std::string model = folder + "\\" + kModel;
-        if (GetFileAttributesA(model.c_str()) == INVALID_FILE_ATTRIBUTES)
+        const std::string pack = folder + "\\" + kPack;
+        if (GetFileAttributesA(pack.c_str()) == INVALID_FILE_ATTRIBUTES)
             return Detail::Note("Full 3D portal gun: none in " + folder + " (launcher setting off, or not built for this game)");
         using CreateInterfaceFn = void *(__cdecl *)(const char *, int *);
         const HMODULE module = GetModuleHandleA("filesystem_stdio.dll");

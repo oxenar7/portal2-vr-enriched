@@ -18,7 +18,13 @@ STEAM_COMMON = Path(os.environ.get("PORTAL2VR_STEAM_COMMON",
                                    r"C:\Program Files (x86)\Steam\steamapps\common"))
 RECIPE_GAMES = {"portal2.json": ("Portal 2", "Portal Reloaded", "Thinking with Time Machine"),
                 "alive_and_kicking.json": ("Alive and Kicking",)}
-ROLES = {"v_mdl", "v_vvd", "v_vtx", "w_mdl", "w_vvd", "w_vtx"}
+ROLES = {"v_mdl", "v_vvd", "v_vtx"}
+PER_VERTEX = ("positions", "normals", "uvs", "tangents", "skins")
+
+
+def _det(m):
+    return (m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+            + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]))
 
 
 class RecipeTests(unittest.TestCase):
@@ -26,24 +32,58 @@ class RecipeTests(unittest.TestCase):
         self.assertEqual({p.name for p in fg.recipes()}, set(RECIPE_GAMES))
         for path in fg.recipes():
             with self.subTest(recipe=path.name):
-                raw = json.loads(path.read_text(encoding="utf-8"))
                 recipe = fg.load_recipe(path)
                 self.assertEqual(set(recipe.sources), ROLES)
                 for spec in recipe.sources.values():
                     self.assertRegex(spec["sha256"], r"^[0-9a-f]{64}$")
                 self.assertEqual(set(recipe.outputs), set(fg.OUTPUT_SUFFIXES))
                 self.assertEqual(recipe.outputs[".vtx"], recipe.outputs[".dx90.vtx"])
-                self.assertEqual(len(recipe.textures), 3)
-                self.assertEqual(len(set(recipe.fill_triangles)), len(recipe.fill_triangles))
-                self.assertTrue(recipe.fill_triangles and recipe.rim_edges)
-                for a, b in recipe.rim_edges:
-                    self.assertIn(a, recipe.rim_offsets)
-                    self.assertIn(b, recipe.rim_offsets)
-                # positions are offsets from the player's own models, never coordinates of them
-                for offset in list(recipe.fill_offsets.values()) + list(recipe.rim_offsets.values()):
-                    self.assertEqual(len(offset), 3)
-                    self.assertTrue(all(abs(c) < 4.0 for c in offset), offset)
-                self.assertNotIn("positions", raw)
+                self.assertEqual(len(set(recipe.twins)), len(recipe.twins))
+                parts = recipe.parts
+                count = len(parts["positions"])
+                self.assertTrue(all(len(parts[key]) == count for key in PER_VERTEX))
+                taken = {key: {int(i) for i in parts.get(key, {})} for key in ("copies", "turned", "mirrored", "sunk")}
+                kinds = list(taken.values())
+                self.assertFalse(any(a & b for n, a in enumerate(kinds) for b in kinds[n + 1:]))
+                every_taken = set().union(*kinds)
+                self.assertTrue(set(parts["flipped"]) <= every_taken)
+                for i in range(count):
+                    if i in every_taken:
+                        # a vertex taken from the stock model never stores where it is
+                        self.assertIsNone(parts["positions"][i])
+                        self.assertIsNone(parts["skins"][i])
+                    else:
+                        self.assertTrue(all(parts[key][i] is not None for key in PER_VERTEX), i)
+                        self.assertIn(len(parts["tangents"][i]), (4,))
+                        self.assertIn(parts["tangents"][i][3], (-1.0, 1.0))
+                transforms = parts["transforms"]
+                used = {v[1] for v in parts["turned"].values()} | {v[1] for v in parts["mirrored"].values()}
+                self.assertEqual(used, set(range(len(transforms))))
+                for v in parts["turned"].values():
+                    self.assertAlmostEqual(_det(transforms[v[1]]["matrix"]), 1.0, places=5)
+                    self.assertFalse(transforms[v[1]].get("mirror"))
+                for v in parts["mirrored"].values():
+                    self.assertAlmostEqual(_det(transforms[v[1]]["matrix"]), -1.0, places=5)
+                    self.assertTrue(transforms[v[1]]["mirror"])
+                self.assertTrue(all(len(t) == 3 and all(0 <= c < count for c in t) for t in parts["triangles"]))
+                # hidden stock faces are listed once (their back side may still have a twin)
+                self.assertEqual(len(set(recipe.hidden)), len(recipe.hidden))
+                # a twin's own coordinates: two texture coordinates and a unit tangent with handedness
+                for key, value in recipe.twin_uvs.items():
+                    self.assertGreaterEqual(int(key), 0)
+                    self.assertEqual(len(value), 6)
+                    self.assertAlmostEqual(sum(c * c for c in value[2:5]), 1.0, places=3)
+                    self.assertIn(value[5], (-1.0, 1.0))
+                # the shell: a thickness and a unit outward direction per stock vertex; the strip that
+                # closes its edge sinks exactly as far, from vertices that have a direction
+                shell = recipe.shell
+                self.assertTrue(0.05 <= shell["depth"] <= 0.6)
+                for key, d in shell["directions"].items():
+                    self.assertGreaterEqual(int(key), 0)
+                    self.assertAlmostEqual(sum(c * c for c in d), 1.0, places=3)
+                for source, depth in parts["sunk"].values():
+                    self.assertIn(str(source), shell["directions"])
+                    self.assertEqual(depth, shell["depth"])
 
     def test_checksum_tag_matches_the_mod(self):
         header = (Path(__file__).resolve().parents[1] / "L4D2VR" / "gun_models.h").read_text(encoding="utf-8")
@@ -97,17 +137,16 @@ class BuildTests(unittest.TestCase):
                 vtx = sm.parse_vtx(built[".vtx"])
                 tag = fg.tagged_checksum(stock.checksum)
                 self.assertEqual((mdl.checksum, vvd.checksum, vtx.checksum), (tag, tag, tag))
-                self.assertEqual(mdl.textures[:len(stock.textures)], stock.textures)
-                self.assertEqual(mdl.textures[len(stock.textures):], recipe.textures)
-                n = len(stock.textures)
-                self.assertEqual([f[-1] for f in mdl.skin_families], [n, n + 1, n + 2])
-                self.assertEqual([f[:-1] for f in mdl.skin_families], stock.skin_families)
+                self.assertEqual(mdl.textures, stock.textures)
+                self.assertEqual(mdl.skin_families, stock.skin_families)
                 gun, stock_gun = mdl.body_parts[0][1][0], stock.body_parts[0][1][0]
-                self.assertEqual(len(gun.meshes), len(stock_gun.meshes) + 1)
+                self.assertEqual(len(gun.meshes), len(stock_gun.meshes))
                 self.assertEqual(sum(m.num_vertices for m in gun.meshes), gun.num_vertices)
                 self.assertEqual(sum(m.num_vertices for _, ms in mdl.body_parts for x in ms for m in x.meshes),
                                  len(vvd.vertices))
                 added = len(vvd.vertices) - len(stock_vvd.vertices)
+                self.assertEqual(added, len(recipe.parts["positions"]) + len({v for t in recipe.twins
+                                 for v in fg.mesh_triangles(stock, sm.parse_vtx(sources["v_vtx"]), 0, 0, 0)[t]}))
                 for (_, models), (_, stock_models) in zip(mdl.body_parts[1:], stock.body_parts[1:]):
                     for model, old in zip(models, stock_models):
                         self.assertEqual(model.vertex_index, old.vertex_index + added * sm.VVD_VERTEX_SIZE)
@@ -121,47 +160,87 @@ class BuildTests(unittest.TestCase):
                     self.assertTrue(all(0 <= i < len(group.vertices) for i in group.indices))
                     self.assertLessEqual(group.strips[0].num_bones, vtx.max_bones_per_vertex)
                     self.assertLessEqual(len(group.strips[0].bone_states), vtx.max_bones_per_strip)
-                # the potato and the rest of the stock model keep their vertices
+                # the stock gun keeps its own vertices first, the potato keeps all of its own
+                n = stock_gun.meshes[0].num_vertices
+                self.assertEqual((stock_gun.vertex_index, stock_gun.meshes[0].vertex_offset), (0, 0))
+                self.assertEqual(vvd.vertices[:n], stock_vvd.vertices[:n])
                 potato_first = mdl.body_parts[1][1][1].vertex_index // sm.VVD_VERTEX_SIZE
                 stock_potato = stock.body_parts[1][1][1].vertex_index // sm.VVD_VERTEX_SIZE
                 self.assertEqual(vvd.vertices[potato_first:], stock_vvd.vertices[stock_potato:])
 
-    def test_the_body_and_the_fill_also_face_inward(self):
-        """The engine never draws a face from behind: every face of the gun body and of the fill has
-        a twin turned inward, so a gap between them shows the gun, not the world behind it."""
+    def test_twins_and_taken_vertices(self):
+        """Listed stock faces get a copy facing the other way; copies, turns and mirrors are the
+        stock vertices moved by the recipe's transforms, and a welded seam vertex sits exactly on its
+        stock vertex; no vertex of our own pieces repeats a stock position."""
         for recipe_name, game_names in RECIPE_GAMES.items():
             with self.subTest(recipe=recipe_name):
                 try:
                     recipe, sources, built = self._built(recipe_name, game_names[0])
                 except unittest.SkipTest:
                     continue
-                self.assertTrue(recipe.both_sides_bones and recipe.fill_both_sides)
                 stock, stock_vvd = sm.parse_mdl(sources["v_mdl"]), sm.parse_vvd(sources["v_vvd"])
+                stock_vtx = sm.parse_vtx(sources["v_vtx"])
                 mdl, vvd, vtx = sm.parse_mdl(built[".mdl"]), sm.parse_vvd(built[".vvd"]), sm.parse_vtx(built[".vtx"])
+                faces = set()
+                for tri in fg.mesh_triangles(mdl, vtx, 0, 0, 0):
+                    corners = [vvd.vertex(v) for v in tri]
+                    faces.add(tuple((c.position, c.normal) for c in corners))
+                stock_tris = fg.mesh_triangles(stock, stock_vtx, 0, 0, 0)
+                f32 = lambda xs: tuple(sm.struct.unpack(f"<{len(xs)}f", sm.struct.pack(f"<{len(xs)}f", *xs)))
+                sinker = fg.Sinker(recipe.shell["directions"])
 
-                def faces(model_mdl, model_vvd, model_vtx, mesh):
-                    out = set()
-                    for tri in fg.mesh_triangles(model_mdl, model_vtx, 0, 0, mesh):
-                        corners = [model_vvd.vertex(v) for v in tri]
-                        out.add(tuple((c.position, c.normal) for c in corners))
-                    return out
-
-                def turned(face):
-                    a, b, c = ((p, tuple(-x for x in n)) for p, n in face)
-                    return {(a, c, b), (c, b, a), (b, a, c)}
-
-                body = {i for i, bone in enumerate(stock.bones) if bone in recipe.both_sides_bones}
-                stock_faces = set()
-                for tri in fg.mesh_triangles(stock, sm.parse_vtx(sources["v_vtx"]), 0, 0, 0):
-                    corners = [stock_vvd.vertex(v) for v in tri]
-                    if any(c.bones[k] in body for c in corners for k in range(c.num_bones)):
-                        stock_faces.add(tuple((c.position, c.normal) for c in corners))
-                gun = faces(mdl, vvd, vtx, 0)
-                self.assertGreater(len(stock_faces), 4000)
-                self.assertTrue(all(turned(face) & gun for face in stock_faces))
-                fill = faces(mdl, vvd, vtx, len(mdl.body_parts[0][1][0].meshes) - 1)
-                self.assertEqual(len(fill), 2 * len(recipe.fill_triangles))
-                self.assertTrue(all(turned(face) & fill for face in fill))
+                def twin_position(i):   # a twin of a shell vertex sits inside the shell
+                    v = stock_vvd.vertex(i)
+                    if str(i) in recipe.shell["directions"]:
+                        return f32(sinker.point(v, i, recipe.shell["depth"]))
+                    return v.position
+                for index in recipe.twins:
+                    a, b, c = ((twin_position(i), tuple(-x for x in stock_vvd.vertex(i).normal)) for i in stock_tris[index])
+                    self.assertTrue({(a, c, b), (c, b, a), (b, a, c)} & faces, index)
+                # every stock face stays where it was, except the hidden ones, which collapse to a point
+                built_tris = fg.mesh_triangles(mdl, vtx, 0, 0, 0)
+                hidden = set(recipe.hidden)
+                for index, tri in enumerate(stock_tris):
+                    if index in hidden:
+                        self.assertEqual(len(set(built_tris[index])), 1, index)
+                    else:
+                        self.assertEqual(built_tris[index], tri, index)
+                # twins with coordinates of their own: same corner, normal turned round, the recipe's uv
+                twin_corners = {}
+                for tri in built_tris[len(stock_tris):]:
+                    for v in tri:
+                        twin_corners.setdefault(vvd.vertex(v).position, []).append(vvd.vertex(v))
+                for key, value in recipe.twin_uvs.items():
+                    source = stock_vvd.vertex(int(key))
+                    found = [v for v in twin_corners.get(twin_position(int(key)), [])
+                             if v.normal == tuple(-x for x in source.normal) and v.uv == f32(value[:2])]
+                    self.assertTrue(found, key)
+                parts = recipe.parts
+                first = stock.body_parts[0][1][0].meshes[0].num_vertices   # our vertices follow the stock mesh's
+                ours = [vvd.vertex(first + i) for i in range(len(parts["positions"]))]
+                for key, value in parts["copies"].items():
+                    i = int(key)
+                    if parts["uvs"][i] is None and parts["normals"][i] is None and i not in parts["flipped"]:
+                        self.assertEqual(ours[i], stock_vvd.vertex(value))
+                    else:
+                        self.assertEqual(ours[i].position, stock_vvd.vertex(value).position)
+                for key, (source, t, at) in parts["turned"].items():
+                    i = int(key)
+                    expect = stock_vvd.vertex(at).position if at >= 0 else fg._moved(stock_vvd.vertex(source), parts["transforms"][t]).position
+                    self.assertEqual(ours[i].position, tuple(sm.struct.unpack("<3f", sm.struct.pack("<3f", *expect))))
+                    if parts["uvs"][i] is None:
+                        self.assertEqual(ours[i].uv, stock_vvd.vertex(source).uv)
+                for key, (source, depth) in parts["sunk"].items():
+                    expect = sinker.point(stock_vvd.vertex(source), source, depth)
+                    self.assertEqual(ours[int(key)].position, f32(expect))
+                    self.assertEqual(ours[int(key)].position, twin_position(source), "the strip meets the inner side")
+                for key, (source, t, amount) in parts["mirrored"].items():
+                    if parts["uvs"][int(key)] is None:
+                        self.assertEqual(ours[int(key)].uv, stock_vvd.vertex(source).uv)
+                stock_positions = {tuple(round(c, 3) for c in stock_vvd.vertex(i).position) for i in range(len(stock_vvd.vertices))}
+                own = [p for p in parts["positions"] if p is not None]
+                self.assertGreater(len(own), 3000)
+                self.assertFalse([p for p in own if tuple(round(c, 3) for c in p) in stock_positions])
 
     def test_vtx_round_trip_is_exact(self):
         root = _game("Portal 2")
@@ -169,7 +248,7 @@ class BuildTests(unittest.TestCase):
             self.skipTest("Portal 2 is not installed")
         recipe = fg.load_recipe(fg.RECIPE_DIR / "portal2.json")
         files = fg.GameFiles(root)
-        for role in ("v_vtx", "w_vtx", "v_vvd", "w_vvd"):
+        for role in ("v_vtx", "v_vvd"):
             spec = recipe.sources[role]
             try:
                 data = files.find(tuple(fg.MODEL_DIR + n for n in spec["names"]), spec["sha256"])

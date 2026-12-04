@@ -1,22 +1,32 @@
-"""Build a first-person portal gun with its underside from the game's own model files.
+"""Build a first-person portal gun closed on every side from the game's own model file.
 
 The stock first-person model (v_portalgun) is only the half of the gun a flat screen shows. In VR
-the player turns the gun over, so the launcher closes it on the player's PC: the world model
-(w_portalgun) carries the whole shape, and a recipe of our own numbers says which of its triangles
-fill the open side, where to move them so they sit just beneath the first-person model's skin,
-which open rims get a strip down to the fill, and which bones' faces also get a face turned inward
-(the engine never draws a face from behind, so without them any gap left between the shell and the
-fill would show the world through the gun). No Valve geometry or texture is stored here: the
-builder reads both models from the game's VPKs, checks them by hash and writes the new model.
+the player turns the gun over, so the launcher closes it on the player's PC. A recipe of our own
+numbers adds pieces we built for it, all in the first-person gun's own material so its skins and
+texture stay the same:
+  - a rounded body under the bulb with a seam and a bent handle behind it, a housing under the
+    neck, the two lower wires led into the body;
+  - the missing lower sectors of the barrel rings, as turned copies of their own upper sectors;
+  - the missing left half of the white front cover, as a mirror copy of the right half, with a
+    narrow keel between them, lips on the open front edges and a dark wall inside the opening;
+  - for stock faces the player would see from behind, a copy facing the other way, because the
+    engine never draws a face from behind and would show the world through the gun; the copies
+    of the bulb shell sit a little inside it and a strip closes its open edge, so it has a
+    thickness.
+No Valve geometry or texture is stored here: copies, turns and mirrors refer to stock vertices by
+index, and the builder reads the model from the game's VPKs, checks it by hash and writes the new
+model.
 
-Pure Python (the frozen launcher has no numpy); only +, -, *, / are used on floats, so every PC
-produces the same bytes, which the recipe's output hashes confirm.
+Pure Python (the frozen launcher has no numpy). Floats are copied, negated, packed or put through
+a fixed sequence of IEEE multiply-adds and one square root, so every PC produces the same bytes,
+which the recipe's output hashes confirm.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 import hashlib
 import json
+import math
 from pathlib import Path
 import sys
 
@@ -90,27 +100,18 @@ class GameFiles:
 class Recipe:
     name: str
     sources: dict          # role -> {"names": [...], "sha256": "..."}
-    scale: float
-    rotation: list         # 3x3, world model -> first-person model
-    translation: list
-    fill_triangles: list   # indices into the world model's triangle list
-    fill_offsets: dict     # world vertex -> [dx, dy, dz] added after the fit
-    bone_source: dict      # world vertex -> first-person vertex whose bone weights it takes
-    rim_edges: list        # [a, b] first-person vertices, wound as their own triangle
-    rim_offsets: dict      # first-person vertex -> [dx, dy, dz] to where its strip ends
-    textures: list         # material per skin family for the new mesh
+    twins: list            # stock mesh-0 triangles (file order) that get a copy facing the other way
+    parts: dict            # our own pieces, see part_vertices
     outputs: dict          # suffix -> sha256 of the built file
-    both_sides_bones: list = ()  # first-person faces on these bones also get a face turned inward
-    fill_both_sides: bool = False
+    twin_uvs: dict = None  # stock vertex -> [u, v, tx, ty, tz, tw] for its twin copy (plain inner side)
+    hidden: list = None    # stock mesh-0 triangles (file order) dropped because a part face replaces them
+    shell: dict = None     # {"depth": d, "directions": {stock vertex: [x, y, z]}}: their twins sit d inside
 
 
 def load_recipe(path: Path) -> Recipe:
     raw = json.loads(Path(path).read_text(encoding="utf-8"))
-    return Recipe(raw["name"], raw["sources"], raw["scale"], raw["rotation"], raw["translation"],
-                  raw["fill_triangles"], {int(k): v for k, v in raw["fill_offsets"].items()},
-                  {int(k): v for k, v in raw["bone_source"].items()}, raw["rim_edges"],
-                  {int(k): v for k, v in raw["rim_offsets"].items()}, raw["textures"], raw.get("outputs", {}),
-                  list(raw.get("both_sides_bones", [])), bool(raw.get("fill_both_sides", False)))
+    return Recipe(raw["name"], raw["sources"], raw["twins"], raw["parts"], raw.get("outputs", {}),
+                  raw.get("twin_uvs", {}), raw.get("hidden", []), raw.get("shell"))
 
 
 def recipes() -> list[Path]:
@@ -118,23 +119,6 @@ def recipes() -> list[Path]:
 
 
 # --- geometry --------------------------------------------------------------------------------
-
-def triangles(mdl: sm.Mdl, vtx: sm.Vtx) -> list[tuple[int, int, int]]:
-    """All LOD 0 triangles in file order, as VVD vertex indices."""
-    out = []
-    for b, (_, models) in enumerate(mdl.body_parts):
-        for m, model in enumerate(models):
-            lods = vtx.body_parts[b][m]
-            if not lods:
-                continue
-            for k, mesh in enumerate(model.meshes):
-                first = model.vertex_index // sm.VVD_VERTEX_SIZE + mesh.vertex_offset
-                for group in lods[0].meshes[k].strip_groups:
-                    ids = [v[4] for v in group.vertices]
-                    for i in range(0, len(group.indices) - 2, 3):
-                        out.append(tuple(first + ids[group.indices[i + c]] for c in range(3)))
-    return out
-
 
 def mesh_triangles(mdl: sm.Mdl, vtx: sm.Vtx, body: int, model: int, mesh: int) -> list[tuple[int, int, int]]:
     """One mesh's LOD 0 triangles in file order, as VVD vertex indices."""
@@ -149,15 +133,107 @@ def mesh_triangles(mdl: sm.Mdl, vtx: sm.Vtx, body: int, model: int, mesh: int) -
 
 
 def _flipped(vertex: sm.Vertex) -> sm.Vertex:
-    """The same vertex facing the other way (negation is exact, so every PC gets the same bytes)."""
+    """The same vertex seen from the other side: the normal turns round, the texture directions
+    stay, so the tangent keeps its direction and its handedness flips (negation is exact)."""
     return sm.Vertex(vertex.weights, vertex.bones, vertex.num_bones, vertex.position,
-                     tuple(-c for c in vertex.normal), vertex.uv, (*(-c for c in vertex.tangent[:3]), vertex.tangent[3]))
+                     tuple(-c for c in vertex.normal), vertex.uv, (*vertex.tangent[:3], -vertex.tangent[3]))
 
 
-def _rotate(r: list, v) -> tuple[float, float, float]:
-    return (r[0][0] * v[0] + r[0][1] * v[1] + r[0][2] * v[2],
-            r[1][0] * v[0] + r[1][1] * v[1] + r[1][2] * v[2],
-            r[2][0] * v[0] + r[2][1] * v[1] + r[2][2] * v[2])
+def _skin(spec: list, bones: list[str]) -> tuple[tuple, tuple, int]:
+    """[[bone name, weight], ...] (at most 3) as the VVD's weights, bone indices and count."""
+    if not 1 <= len(spec) <= 3:
+        raise ValueError("A vertex needs one to three bones")
+    weights = [float(w) for _, w in spec] + [0.0] * (3 - len(spec))
+    indices = [bones.index(name) for name, _ in spec] + [0] * (3 - len(spec))
+    return tuple(weights), tuple(indices), len(spec)
+
+
+def _mul(matrix: list, v) -> tuple[float, float, float]:
+    return tuple(matrix[r][0] * v[0] + matrix[r][1] * v[1] + matrix[r][2] * v[2] for r in range(3))
+
+
+def _moved(vertex: sm.Vertex, transform: dict) -> sm.Vertex:
+    """A stock vertex turned (rotation) or mirrored (reflection) by a recipe transform."""
+    m, offset = transform["matrix"], transform["offset"]
+    p = _mul(m, vertex.position)
+    w = -vertex.tangent[3] if transform.get("mirror") else vertex.tangent[3]
+    return sm.Vertex(vertex.weights, vertex.bones, vertex.num_bones, tuple(p[k] + offset[k] for k in range(3)),
+                     _mul(m, vertex.normal), vertex.uv, (*_mul(m, vertex.tangent[:3]), w))
+
+
+def _inset(position, transform: dict, amount: float) -> tuple[float, float, float]:
+    """Move a point toward the transform's axis line by `amount`."""
+    point, axis = transform["point"], transform["axis"]
+    q = [position[k] - point[k] for k in range(3)]
+    along = q[0] * axis[0] + q[1] * axis[1] + q[2] * axis[2]
+    radial = [q[k] - axis[k] * along for k in range(3)]
+    length = math.sqrt(radial[0] * radial[0] + radial[1] * radial[1] + radial[2] * radial[2])
+    return tuple(position[k] - radial[k] * (amount / length) for k in range(3))
+
+
+class Sinker:
+    """Points moved into a shell: a stock vertex goes `depth` against the recipe's direction for
+    it (shell["directions"], a smoothed outward normal; corners the model splits at one position
+    share it)."""
+
+    def __init__(self, directions: dict | None):
+        self.directions = directions or {}
+
+    def point(self, vertex: sm.Vertex, index: int, depth: float) -> tuple[float, float, float]:
+        d = self.directions[str(index)]
+        p = vertex.position
+        return (p[0] - d[0] * depth, p[1] - d[1] * depth, p[2] - d[2] * depth)
+
+
+def part_vertices(recipe: Recipe, mdl: sm.Mdl, vvd: sm.Vvd, sinker: Sinker | None = None) -> list[sm.Vertex]:
+    """The recipe's part vertices. parts holds lists by vertex (positions, normals, uvs, tangents,
+    skins) and, for vertices taken from the stock model, maps by vertex: copies {i: stock vertex},
+    turned {i: [stock vertex, transform, stock vertex whose exact position to take or -1]},
+    mirrored {i: [stock vertex, transform, inset toward the axis]}, sunk {i: [stock vertex, depth]}
+    (see Sinker); flipped lists vertices seen from the other side. A taken vertex keeps the stock
+    values its lists leave empty (None)."""
+    parts = recipe.parts
+    sinker = sinker or Sinker((recipe.shell or {}).get("directions"))
+    copies = {int(k): v for k, v in parts.get("copies", {}).items()}
+    sunk = {int(k): v for k, v in parts.get("sunk", {}).items()}
+    turned = {int(k): v for k, v in parts.get("turned", {}).items()}
+    mirrored = {int(k): v for k, v in parts.get("mirrored", {}).items()}
+    flipped = set(parts.get("flipped", []))
+    transforms = parts.get("transforms", [])
+    out = []
+    for i, pos in enumerate(parts["positions"]):
+        if i in copies:
+            base = vvd.vertex(copies[i])
+        elif i in sunk:
+            source, depth = sunk[i]
+            base = vvd.vertex(source)
+            base = sm.Vertex(base.weights, base.bones, base.num_bones, sinker.point(base, source, depth),
+                             base.normal, base.uv, base.tangent)
+        elif i in turned:
+            source, t, at = turned[i]
+            base = _moved(vvd.vertex(source), transforms[t])
+            if at >= 0:
+                base = sm.Vertex(base.weights, base.bones, base.num_bones, vvd.vertex(at).position,
+                                 base.normal, base.uv, base.tangent)
+        elif i in mirrored:
+            source, t, amount = mirrored[i]
+            base = _moved(vvd.vertex(source), transforms[t])
+            if amount:
+                base = sm.Vertex(base.weights, base.bones, base.num_bones, _inset(base.position, transforms[t], amount),
+                                 base.normal, base.uv, base.tangent)
+        else:
+            weights, indices, count = _skin(parts["skins"][i], mdl.bones)
+            out.append(sm.Vertex(weights, indices, count, tuple(pos), tuple(parts["normals"][i]),
+                                 tuple(parts["uvs"][i]), tuple(parts["tangents"][i])))
+            continue
+        if i in flipped:
+            base = _flipped(base)
+        normal, uv, tangent = parts["normals"][i], parts["uvs"][i], parts["tangents"][i]
+        out.append(sm.Vertex(base.weights, base.bones, base.num_bones, base.position,
+                             tuple(normal) if normal is not None else base.normal,
+                             tuple(uv) if uv is not None else base.uv,
+                             tuple(tangent) if tangent is not None else base.tangent))
+    return out
 
 
 def build(recipe: Recipe, files: GameFiles) -> dict[str, bytes]:
@@ -165,70 +241,55 @@ def build(recipe: Recipe, files: GameFiles) -> dict[str, bytes]:
     data = {role: files.find(tuple(MODEL_DIR + n for n in spec["names"]), spec["sha256"])
             for role, spec in recipe.sources.items()}
     v_mdl, v_vvd, v_vtx = sm.parse_mdl(data["v_mdl"]), sm.parse_vvd(data["v_vvd"]), sm.parse_vtx(data["v_vtx"])
-    w_mdl, w_vvd, w_vtx = sm.parse_mdl(data["w_mdl"]), sm.parse_vvd(data["w_vvd"]), sm.parse_vtx(data["w_vtx"])
     checksum = tagged_checksum(v_mdl.checksum)
+    body, model, mesh = 0, 0, 0  # the gun itself, with the first-person material
 
-    # Rim strips first: they extend the first-person gun's own mesh and keep its material.
-    rim_vertices: list[sm.Vertex] = []
-    rim_triangles: list[tuple[int, int, int]] = []
-    slot: dict[tuple[int, bool], int] = {}
+    sinker = Sinker((recipe.shell or {}).get("directions"))
+    vertices = part_vertices(recipe, v_mdl, v_vvd, sinker)
+    count = len(vertices)
+    triangles = [tuple(t) for t in recipe.parts["triangles"]]
+    if any(not 0 <= c < count for t in triangles for c in t):
+        raise ValueError("A part triangle refers to a vertex the recipe does not have")
 
-    def rim_vertex(v: int, end: bool, flip: bool) -> int:
-        key = (v * 2 + end, flip)
-        if key not in slot:
-            src = v_vvd.vertex(v)
-            pos = src.position
-            if end:
-                d = recipe.rim_offsets[v]
-                pos = (pos[0] + d[0], pos[1] + d[1], pos[2] + d[2])
-            vertex = sm.Vertex(src.weights, src.bones, src.num_bones, pos, src.normal, src.uv, src.tangent)
-            slot[key] = len(rim_vertices)
-            rim_vertices.append(_flipped(vertex) if flip else vertex)
-        return slot[key]
+    # Stock faces seen from behind: a copy of each, facing the other way, sharing flipped vertices.
+    # Where the stock face carries a painted stripe (Reloaded, the co-op skins), the copy takes the
+    # recipe's coordinates in a plain area instead, so the inside of a shell stays plain. Twins of
+    # the shell's vertices sit inside it, so the shell has a thickness (the parts close its edges).
+    stock = mesh_triangles(v_mdl, v_vtx, body, model, mesh)
+    flipped: dict[int, int] = {}
+    twin_uvs = recipe.twin_uvs or {}
+    shell = recipe.shell or {}
+    shell_vertices = {int(k) for k in shell.get("directions", {})}
 
-    for a, b in recipe.rim_edges:
-        for flip in (False, True):
-            a0, b0 = rim_vertex(a, False, flip), rim_vertex(b, False, flip)
-            a1, b1 = rim_vertex(a, True, flip), rim_vertex(b, True, flip)
-            quad = [(b0, a0, a1), (b0, a1, b1)]
-            rim_triangles += [(t[0], t[2], t[1]) for t in quad] if flip else quad
-    mesh_body, mesh_model, mesh_index = 0, 0, 0
-    # The shell's inside: the gun body's faces once more, turned inward. The engine never draws a
-    # face from behind, so wherever the fill leaves a gap the player would look through the gun;
-    # with these the gap shows the gun's own surface instead.
-    if recipe.both_sides_bones:
-        inward = {i for i, bone in enumerate(v_mdl.bones) if bone in set(recipe.both_sides_bones)}
-        for a, b, c in mesh_triangles(v_mdl, v_vtx, mesh_body, mesh_model, mesh_index):
-            if any(v_vvd.vertex(v).bones[k] in inward for v in (a, b, c) for k in range(v_vvd.vertex(v).num_bones)):
-                rim_triangles.append((rim_vertex(a, False, True), rim_vertex(c, False, True), rim_vertex(b, False, True)))
-    mdl_bytes, vvd_bytes, vtx_bytes = data["v_mdl"], v_vvd, v_vtx
-    if rim_triangles:
-        mdl_bytes, vvd_out, vtx_out = sm.add_to_mesh(mdl_bytes, v_vvd, v_vtx, mesh_body, mesh_model, mesh_index,
-                                                     rim_vertices, rim_triangles, checksum)
-        vvd_bytes, vtx_bytes = sm.parse_vvd(vvd_out), sm.parse_vtx(vtx_out)
+    def flip(v: int) -> int:
+        if v not in flipped:
+            flipped[v] = len(vertices)
+            twin = _flipped(v_vvd.vertex(v))
+            if v in shell_vertices:
+                twin = sm.Vertex(twin.weights, twin.bones, twin.num_bones, sinker.point(twin, v, shell["depth"]),
+                                 twin.normal, twin.uv, twin.tangent)
+            plain = twin_uvs.get(str(v))
+            if plain is not None:
+                twin = sm.Vertex(twin.weights, twin.bones, twin.num_bones, twin.position, twin.normal,
+                                 tuple(plain[:2]), tuple(plain[2:]))
+            vertices.append(twin)
+        return flipped[v]
 
-    # The fill: world-model triangles moved onto the first-person model, with the world material.
-    world_tris = triangles(w_mdl, w_vtx)
-    used = sorted({v for t in recipe.fill_triangles for v in world_tris[t]})
-    local = {v: i for i, v in enumerate(used)}
-    r, s, t0 = recipe.rotation, recipe.scale, recipe.translation
-    fill_vertices = []
-    for v in used:
-        src = w_vvd.vertex(v)
-        p = _rotate(r, src.position)
-        d = recipe.fill_offsets.get(v, (0.0, 0.0, 0.0))
-        pos = (s * p[0] + t0[0] + d[0], s * p[1] + t0[1] + d[1], s * p[2] + t0[2] + d[2])
-        bones = v_vvd.vertex(recipe.bone_source[v])
-        tangent = (*_rotate(r, src.tangent[:3]), src.tangent[3])
-        fill_vertices.append(sm.Vertex(bones.weights, bones.bones, bones.num_bones, pos,
-                                       _rotate(r, src.normal), src.uv, tangent))
-    fill_tris = [tuple(local[v] for v in world_tris[t]) for t in recipe.fill_triangles]
-    if recipe.fill_both_sides:  # seen through a gap from inside the gun, the fill is still there
-        count = len(fill_vertices)
-        fill_vertices += [_flipped(vertex) for vertex in fill_vertices]
-        fill_tris += [(a + count, c + count, b + count) for a, b, c in fill_tris]
-    mdl_out, vvd_out, vtx_out = sm.add_mesh(mdl_bytes, vvd_bytes, vtx_bytes, mesh_body, mesh_model,
-                                            fill_vertices, fill_tris, recipe.textures, checksum)
+    for index in recipe.twins:
+        a, b, c = stock[index]
+        triangles.append((flip(a), flip(c), flip(b)))
+    # Stock faces a part face replaces (new texture coordinates on the same corners) collapse to a
+    # point, so the list keeps its order and length and nothing draws them.
+    hidden = recipe.hidden or []
+    if hidden:
+        group = v_vtx.body_parts[body][model][0].meshes[mesh].strip_groups[0]
+        if len(v_vtx.body_parts[body][model][0].meshes[mesh].strip_groups) != 1 \
+                or any(not 0 <= index < len(stock) for index in hidden):
+            raise ValueError("The recipe hides a stock face the model does not have")
+        for index in hidden:
+            group.indices[3 * index + 1] = group.indices[3 * index + 2] = group.indices[3 * index]
+    mdl_out, vvd_out, vtx_out = sm.add_to_mesh(data["v_mdl"], v_vvd, v_vtx, body, model, mesh,
+                                               vertices, triangles, checksum)
     return {".mdl": mdl_out, ".vvd": vvd_out, ".vtx": vtx_out, ".dx90.vtx": vtx_out}
 
 

@@ -2754,11 +2754,14 @@ int main()
                true, "Time Machine's saves are named after its chambers' chapters");
     }
     const float *portal2Rig = GunModels::kPortal2.shift;
-    expect(portal2Rig[0] == 0.0f && portal2Rig[1] == 0.0f && portal2Rig[2] == 0.0f, true,
-           "Portal 2's portal gun keeps the calibrated grip offset");
+    const float *portal2Turn = GunModels::kPortal2.turn;
+    expect(portal2Turn[0] == -4.10f && portal2Turn[1] == -3.56f && portal2Turn[2] == 3.62f &&
+               portal2Rig[0] == 0.16f && portal2Rig[1] == 1.20f && portal2Rig[2] == -1.13f, true,
+           "Portal 2's portal gun turns its barrel onto the aim line and keeps its muzzle where it was");
     const float *aakRig = GunModels::kAliveAndKicking.shift;
-    expect(aakRig[0] == 6.0f && aakRig[1] == -1.0f && aakRig[2] == 0.0f, true,
-           "Alive & Kicking's portal gun rig sits 6 units forward and 1 left (against the right axis)");
+    expect(aakRig[0] == 6.0f + portal2Rig[0] && aakRig[1] == -1.0f + portal2Rig[1] && aakRig[2] == portal2Rig[2] &&
+               std::equal(GunModels::kAliveAndKicking.turn, GunModels::kAliveAndKicking.turn + 3, portal2Turn), true,
+           "Alive & Kicking's portal gun rig sits 6 units forward and 1 left (against the right axis), barrel as Portal 2's");
     const float *vrGun = GunModels::kVrGunModel.shift;
     expect(vrGun[0] == -7.3f && vrGun[1] == -8.2f && vrGun[2] == 11.35f, true,
            "the HD collection's VR gun model gets the grip matched in the headset");
@@ -2780,7 +2783,9 @@ int main()
     expect(std::equal(GunModels::kPortal2Full.shift, GunModels::kPortal2Full.shift + 3, GunModels::kPortal2.shift) &&
                std::equal(GunModels::kAliveAndKickingFull.shift, GunModels::kAliveAndKickingFull.shift + 3,
                           GunModels::kAliveAndKicking.shift) &&
-               std::equal(GunModels::kPortal2Full.turn, GunModels::kPortal2Full.turn + 3, GunModels::kPortal2.turn),
+               std::equal(GunModels::kPortal2Full.turn, GunModels::kPortal2Full.turn + 3, GunModels::kPortal2.turn) &&
+               std::equal(GunModels::kAliveAndKickingFull.turn, GunModels::kAliveAndKickingFull.turn + 3,
+                          GunModels::kAliveAndKicking.turn),
            true, "a full gun keeps its stock gun's grip, since it keeps its skeleton and animations");
     expect(FullGunMount::GameRoot("C:\\Steam\\common\\Alive and Kicking\\aak.exe") == "C:\\Steam\\common\\Alive and Kicking" &&
                FullGunMount::GameRoot("D:/Games/Portal 2/portal2.exe") == "D:/Games/Portal 2" &&

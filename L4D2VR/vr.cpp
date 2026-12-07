@@ -12,6 +12,8 @@
 #include "gun_models.h"
 #include "model_info_abi.h"
 #include "material_abi.h"
+#include "client_netvars.h"
+#include "time_tablet.h"
 #include "module_datamap.h"
 #include "sdk/ivdebugoverlay.h"
 #include <iostream>
@@ -474,6 +476,7 @@ void VR::Update()
         ApplyHeldObjectTuning();
         CheckAddressSpace();
         UpdateGunModel();
+        UpdateTimeTablet();
     }
     PerfBeginFrame(now);
     PollHeldTrace(now);
@@ -4015,6 +4018,192 @@ void VR::UpdateGunModel()
         std::to_string(chosen.turn[1]) + "," + std::to_string(chosen.turn[2]) +
         (chosen.armsMaterial ? std::string(", arms hidden") : std::string()) +
         (m_Config.fullGunModel ? "; FullGunModel=true" : "; FullGunModel=false"));
+}
+
+namespace {
+// C_BaseEntity::SetLocalOrigin and SetLocalAngles first compare the new value with the field
+// (ucomiss xmm0,[esi+disp32], 17 bytes in): where the local origin and angles live.
+int LocalField(const Offset &setter)
+{
+    const auto *code = reinterpret_cast<const std::uint8_t *>(setter.address);
+    std::int32_t field = 0;
+    if (code && VerifiedPortalSymbols::Detail::Readable(code + 17, sizeof(field), true))
+        std::memcpy(&field, code + 17, sizeof(field));
+    return field > 0 && field < 0x1000 ? field : 0;
+}
+
+std::uint8_t *ClientEntityBytes(Game *game, int index, int size)
+{
+    auto *entity = static_cast<std::uint8_t *>(static_cast<void *>(game->GetClientEntity(index)));
+    return entity && VerifiedPortalSymbols::Detail::Readable(entity, static_cast<std::size_t>(size), false) ?
+        entity : nullptr;
+}
+
+std::string Text(const Vector &v)
+{
+    return std::to_string(v.x) + "," + std::to_string(v.y) + "," + std::to_string(v.z);
+}
+} // namespace
+
+// Thinking with Time Machine's tablet (time_tablet.h), once a second in game: the client fields
+// it needs, the entity that draws it, and its arm hidden.
+void VR::UpdateTimeTablet()
+{
+    const TimeTablet::Model *model = GameProfile::Current().heldTablet;
+    if (!model || m_TabletAbi < 0)
+        return;
+    const auto *offsets = m_Game->m_Offsets;
+    if (m_TabletAbi == 0) {
+        const ClientNetvars::ClientClass *classes = ClientNetvars::Classes(m_Game->m_BaseClientDll);
+        m_TabletSequenceField = ClientNetvars::IntOffset(classes, "DT_BaseAnimating", "m_nSequence");
+        m_TabletModelIndexField = ClientNetvars::IntOffset(classes, "DT_BaseEntity", "m_nModelIndex");
+        m_TabletLocalOriginField = LocalField(offsets->SetViewmodelLocalOrigin);
+        m_TabletLocalAnglesField = LocalField(offsets->SetViewmodelLocalAngles);
+        const bool ready = classes && m_TabletSequenceField > 0 && m_TabletModelIndexField > 0 &&
+            m_TabletLocalOriginField > 0 && m_TabletLocalAnglesField > 0 &&
+            offsets->GetViewmodelAbsOrigin.address && offsets->GetViewmodelAbsAngles.address &&
+            m_GunModelAbiReady && m_Game->m_MaterialSystem;
+        m_TabletAbi = ready ? 1 : -1;
+        Logger::Write(std::string("Time machine tablet: ") + (ready ? "held in the off hand" :
+                "left where the game draws it (client fields unverified)") +
+            "; client classes " + (classes ? "read" : "unavailable") +
+            ", m_nSequence " + std::to_string(m_TabletSequenceField) +
+            ", m_nModelIndex " + std::to_string(m_TabletModelIndexField) +
+            ", local origin " + std::to_string(m_TabletLocalOriginField) +
+            ", local angles " + std::to_string(m_TabletLocalAnglesField));
+        if (!ready)
+            return;
+    }
+    if (!m_Game->m_EngineClient->IsInGame()) {
+        m_TabletEntity = m_TabletModelIndex = 0;
+        m_TabletArmsHidden = false;
+        return;
+    }
+    using namespace ModelInfoAbi;
+    void *modelInfo = m_Game->m_ModelInfo;
+    const int index = Portal2Vgui::CallSlot<int>(modelInfo, GetModelIndex.index, model->path);
+    if (index <= 0) {
+        m_TabletEntity = m_TabletModelIndex = 0;
+        return;
+    }
+    if (index != m_TabletModelIndex) {
+        void *loaded = Portal2Vgui::CallSlot<void *>(modelInfo, GetModel.index, index);
+        const void *header = loaded ?
+            Portal2Vgui::CallSlot<const void *>(modelInfo, GetStudiomodel.index, static_cast<const void *>(loaded)) :
+            nullptr;
+        std::int32_t checksum = 0;
+        if (!ReadChecksum(header, checksum))
+            return;
+        if (checksum != model->checksum) {
+            if (!m_TabletModelLogged)
+                Logger::Write("Time machine tablet: unknown model (checksum " + std::to_string(checksum) +
+                    "); left where the game draws it");
+            m_TabletModelLogged = true;
+            return;
+        }
+        m_TabletModelIndex = index;
+        m_TabletEntity = 0;
+        m_TabletArmsHidden = false;
+    }
+    const int size = (std::max)({m_TabletSequenceField + 4, m_TabletModelIndexField + 2,
+        m_TabletLocalOriginField + 12, m_TabletLocalAnglesField + 12});
+    const auto drawsTablet = [&](int entityIndex) {
+        const std::uint8_t *entity = entityIndex > 0 ? ClientEntityBytes(m_Game, entityIndex, size) : nullptr;
+        std::int16_t modelIndex = 0;
+        if (entity)
+            std::memcpy(&modelIndex, entity + m_TabletModelIndexField, sizeof(modelIndex));
+        return entity && modelIndex == m_TabletModelIndex;
+    };
+    if (!drawsTablet(m_TabletEntity)) {
+        m_TabletEntity = 0;
+        for (int i = 1; i < 2048 && !m_TabletEntity; ++i)
+            if (drawsTablet(i))
+                m_TabletEntity = i;
+        m_TabletPlaced = 0;
+        if (m_TabletEntity)
+            Logger::Write("Time machine tablet: entity " + std::to_string(m_TabletEntity) +
+                " goes in the off hand (" + (m_LeftHanded ? "right" : "left") + " controller)");
+    }
+    if (m_TabletArmsHidden)
+        return;
+    bool hidden = true;
+    for (const char *name : model->armMaterials) {
+        void *found = m_Game->m_MaterialSystem->FindMaterial(name, MaterialAbi::kModelTextures, false);
+        const void *wrapperTable = nullptr, *materialTable = nullptr;
+        std::string failure;
+        void *material = found && MaterialAbi::Verify(found, wrapperTable, materialTable, failure) ?
+            MaterialAbi::Real(found, wrapperTable, materialTable) : nullptr;
+        if (!material || Portal2Vgui::CallSlot<bool>(material, MaterialAbi::IsErrorMaterial.index)) {
+            hidden = false;
+            continue;
+        }
+        if (!Portal2Vgui::CallSlot<bool>(material, MaterialAbi::GetMaterialVarFlag.index, MaterialAbi::kNoDraw))
+            Portal2Vgui::CallSlot<void>(material, MaterialAbi::SetMaterialVarFlag.index, MaterialAbi::kNoDraw, true);
+    }
+    m_TabletArmsHidden = true;
+    Logger::Write(hidden ? "Time machine tablet: Chell's arm hidden" :
+        "Time machine tablet: an arm material is missing or unverified; it stays drawn");
+}
+
+// Every frame before the eyes draw: the tablet's local origin and angles put its screen on the
+// off-hand controller, and its sequence is drawn as idle (time_tablet.h).
+void VR::PlaceTimeTablet()
+{
+    const TimeTablet::Model *model = GameProfile::Current().heldTablet;
+    if (!model || m_TabletAbi != 1 || !m_TabletEntity || !m_LeftControllerOutputValid ||
+        !m_LeftControllerPose.valid)
+        return;
+    // A map change renumbers models before the once-a-second check runs again.
+    if (Portal2Vgui::CallSlot<int>(m_Game->m_ModelInfo, ModelInfoAbi::GetModelIndex.index, model->path) !=
+            m_TabletModelIndex) {
+        m_TabletEntity = 0;
+        return;
+    }
+    const int size = (std::max)({m_TabletSequenceField + 4, m_TabletModelIndexField + 2,
+        m_TabletLocalOriginField + 12, m_TabletLocalAnglesField + 12});
+    std::uint8_t *entity = ClientEntityBytes(m_Game, m_TabletEntity, size);
+    std::int16_t modelIndex = 0;
+    if (entity)
+        std::memcpy(&modelIndex, entity + m_TabletModelIndexField, sizeof(modelIndex));
+    if (!entity || modelIndex != m_TabletModelIndex) {
+        m_TabletEntity = 0;
+        return;
+    }
+    std::memcpy(entity + m_TabletSequenceField, &model->idleSequence, sizeof(model->idleSequence));
+
+    const Vector hand = TrackingSpace::ControllerWorldOrigin(m_SetupOrigin, m_LeftControllerPosRel,
+        GetHmdViewOffset(), m_6DOF);
+    // The hold is set for the default controller angle; another ControllerPitchDegrees turns the
+    // gun's aim, not the tablet.
+    const float turn = TimeTablet::kHoldPitchDegrees - m_Config.controllerPitchDegrees;
+    const Vector forward = VectorRotate(m_LeftControllerForward, m_LeftControllerRight, turn);
+    const Vector up = VectorRotate(m_LeftControllerUp, m_LeftControllerRight, turn);
+    const TimeTablet::Frame wanted = TimeTablet::HeldFrame(*model, hand, forward, m_LeftControllerRight, up,
+        m_LeftHanded);
+
+    const auto *offsets = m_Game->m_Offsets;
+    const auto absOrigin = reinterpret_cast<tGetViewmodelAbsOrigin>(offsets->GetViewmodelAbsOrigin.address);
+    const auto absAngles = reinterpret_cast<tGetViewmodelAbsAngles>(offsets->GetViewmodelAbsAngles.address);
+    const Vector originNow = absOrigin(entity);
+    const QAngle anglesNow = absAngles(entity);
+    Vector localOrigin;
+    QAngle localAngles;
+    std::memcpy(&localOrigin, entity + m_TabletLocalOriginField, sizeof(localOrigin));
+    std::memcpy(&localAngles, entity + m_TabletLocalAnglesField, sizeof(localAngles));
+    const TimeTablet::Frame local = TimeTablet::LocalFor(TimeTablet::FromAngles(localAngles, localOrigin),
+        TimeTablet::FromAngles(anglesNow, originNow), wanted);
+    reinterpret_cast<tSetViewmodelLocalOrigin>(offsets->SetViewmodelLocalOrigin.address)(entity, local.origin);
+    reinterpret_cast<tSetViewmodelLocalAngles>(offsets->SetViewmodelLocalAngles.address)(entity,
+        TimeTablet::Angles(local));
+
+    // The first placement on each entity is logged with where it went, to read after a headset run.
+    if (m_TabletPlaced++ == 0) {
+        const Vector placed = absOrigin(entity);
+        const Vector miss = placed - wanted.origin;
+        Logger::Write("Time machine tablet: first placed, hand " + Text(hand) + ", origin " + Text(placed) +
+            " (wanted " + Text(wanted.origin) + ", off by " + std::to_string(std::sqrt(DotProduct(miss, miss))) +
+            "), was " + Text(originNow));
+    }
 }
 
 bool VR::WriteMenuSettings(const VrSettings::Overrides &overrides)

@@ -244,6 +244,18 @@ public:
 	const void *m_GunArmsWrapperTable = nullptr;  // CMaterial_QueueFriendly
 	const void *m_GunArmsMaterialTable = nullptr; // CMaterial
 	bool m_GunArmsMissingLogged = false;
+	// Thinking with Time Machine's tablet in the off hand (time_tablet.h): 0 unchecked, 1 ready,
+	// -1 unavailable; then the client fields it writes, the entity found and its model index.
+	int m_TabletAbi = 0;
+	int m_TabletSequenceField = 0;
+	int m_TabletModelIndexField = 0;
+	int m_TabletLocalOriginField = 0;
+	int m_TabletLocalAnglesField = 0;
+	int m_TabletEntity = 0;
+	int m_TabletModelIndex = 0;
+	bool m_TabletModelLogged = false;
+	bool m_TabletArmsHidden = false;
+	std::uint64_t m_TabletPlaced = 0;
     QAngle m_ViewmodelAngCustomOffset; // Custom (from config) viewmodel angle offset applied on top of hardcoded ones
 
 	float m_Ipd;																	
@@ -561,6 +573,9 @@ public:
 	void UpdateGunModel();
 	const GunModels::Model &GunModel() const;
 	void *GunArmsMaterial();
+	void UpdateTimeTablet();
+	// Puts the time machine tablet on the off hand; RenderView calls it before the eyes draw.
+	void PlaceTimeTablet();
 	float UpdatePhysicalCrouch(C_BasePlayer *player);
 	void UpdatePhysicalCrouchCamera();
 	bool ExperimentalPortalOrientation() const;

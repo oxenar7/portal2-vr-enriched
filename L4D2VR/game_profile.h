@@ -7,6 +7,7 @@
 // code paths are the same; only these facts differ.
 
 #include "gun_models.h"
+#include "time_tablet.h"
 
 #include <Windows.h>
 #include <cstdint>
@@ -59,6 +60,8 @@ struct Profile {
     // Console commands sent once each time the player is in a map (a new map or a loaded save),
     // for a game whose own map logic needs a change in VR.
     const char *enterCommands = nullptr;
+    // A tablet the game shows in the player's hand, which the mod puts in the off hand.
+    const TimeTablet::Model *heldTablet = nullptr;
 };
 
 inline constexpr const char *kPortal2Chapters[] = {
@@ -168,7 +171,8 @@ inline constexpr Profile kPortalReloaded{"Portal Reloaded", "portalreloaded", "1
 // was parented turned by that difference and stood in front of the player, and the held-cube
 // point turned with it. On entering a map the mod puts both back where every map places them
 // (local 15 back, 1 left, 6 up, not turned; one second of game time later, so after the
-// parenting) and hides them: the mod shows no body.
+// parenting) and hides them: the mod shows no body. The time machine tablet the body carries goes
+// in the off hand instead (time_tablet.h).
 inline constexpr Profile kThinkingWithTimeMachine{"Thinking with Time Machine", "TWTM", "286080", "TWTM_",
     nullptr, nullptr,
     static_cast<int>(std::size(kThinkingWithTimeMachineChapters)), kThinkingWithTimeMachineChapters, 0x8C, 0xF8,
@@ -177,7 +181,8 @@ inline constexpr Profile kThinkingWithTimeMachine{"Thinking with Time Machine", 
     {"+CROUCH", "-CROUCH"}, "ent_fire @tm callscriptfunction StartP", "invprev",
     "ent_fire @tm callscriptfunction Stop",
     "ent_fire @player_body* setlocalorigin \"-15 1 6\" 1;ent_fire @player_body* setlocalangles \"0 0 0\" 1;"
-    "ent_fire @player_body* turnoff"};
+    "ent_fire @player_body* turnoff",
+    &TimeTablet::kTimeMachine};
 
 static_assert(std::size(kPortal2Chapters) <= kMaxChapters && std::size(kAliveAndKickingChapters) <= kMaxChapters &&
               std::size(kPortalStoriesMelChapters) <= kMaxChapters &&

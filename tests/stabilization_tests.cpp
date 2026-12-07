@@ -39,6 +39,8 @@
 #include "../L4D2VR/gun_anchor.h"
 #include "../L4D2VR/full_gun_mount.h"
 #include "../L4D2VR/stereo_random_replay.h"
+#include "../L4D2VR/time_tablet.h"
+#include "../L4D2VR/client_netvars.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -126,6 +128,114 @@ static void expectText(const std::string &actual, const std::string &expected, c
         std::cerr << caseName << " failed: \"" << actual << "\" != \"" << expected << "\"\n";
         ++failures;
     }
+}
+
+static void expectRoughly(const Vector &actual, const Vector &expected, float tolerance, const char *caseName)
+{
+    const Vector d = actual - expected;
+    const float distance = std::sqrt(DotProduct(d, d));
+    if (!std::isfinite(distance) || distance > tolerance) {
+        std::cerr << caseName << " failed: (" << actual.x << "," << actual.y << "," << actual.z << ") != ("
+                  << expected.x << "," << expected.y << "," << expected.z << ")\n";
+        ++failures;
+    }
+}
+
+static void TestTimeTablet()
+{
+    using namespace TimeTablet;
+    const Model &model = kTimeMachine;
+    const Vector centre{model.screenCentre[0], model.screenCentre[1], model.screenCentre[2]};
+    const Vector top{model.screenTop[0], model.screenTop[1], model.screenTop[2]};
+    const Vector right{model.screenRight[0], model.screenRight[1], model.screenRight[2]};
+    const Vector normal{model.screenNormal[0], model.screenNormal[1], model.screenNormal[2]};
+    expect(std::fabs(DotProduct(top, normal)) < 0.002f && std::fabs(DotProduct(top, right)) < 0.002f &&
+               std::fabs(DotProduct(right, normal)) < 0.002f, true, "the tablet's screen axes are perpendicular");
+    expectRoughly(CrossProduct(top, normal), right, 0.002f, "the screen's right is top x normal, as seen from the front");
+
+    // A hand somewhere, turned every way.
+    const Frame hand = FromAngles(QAngle(-35.0f, 120.0f, 25.0f), Vector(100.0f, -40.0f, 60.0f));
+    const Vector handRight = hand.left * -1.0f;
+    const Frame held = HeldFrame(model, hand.origin, hand.forward, handRight, hand.up, false);
+    expectRoughly(ToWorld(held, centre),
+                  hand.origin + hand.forward * kHoldForward + handRight * kHoldAcross + hand.up * kHoldUp, 0.001f,
+                  "the screen centre sits on the hand at the hold offset");
+    expectRoughly(Rotate(held, normal), hand.up, 0.003f, "the screen faces out of the controller's top");
+    expectRoughly(Rotate(held, top), hand.forward, 0.003f, "the screen's top points along the controller");
+    expectRoughly(Rotate(held, right), handRight, 0.003f, "the left hand holds the tablet's left edge");
+    expectRoughly(CrossProduct(held.forward, held.left), held.up, 0.001f, "the held frame is a rotation");
+    const Frame mirrored = HeldFrame(model, hand.origin, hand.forward, handRight, hand.up, true);
+    expectRoughly(ToWorld(mirrored, centre),
+                  hand.origin + hand.forward * kHoldForward - handRight * kHoldAcross + hand.up * kHoldUp, 0.001f,
+                  "the right hand holds it across its own palm");
+    expectRoughly(Rotate(mirrored, normal), hand.up, 0.003f, "the right hand's screen faces the same way");
+
+    // Angles round trip, and the local frame that lands a parented entity where it is wanted.
+    const Frame back = FromAngles(Angles(held), held.origin);
+    expectRoughly(back.forward, held.forward, 0.001f, "angles keep forward");
+    expectRoughly(back.up, held.up, 0.001f, "angles keep up");
+    const Frame parent = FromAngles(QAngle(5.0f, -70.0f, 3.0f), Vector(20.0f, 30.0f, -10.0f));
+    const Frame local = FromAngles(QAngle(7.5f, -12.3f, -1.1f), Vector(-18.0f, 4.3f, -1.1f));
+    const Frame absolute = Compose(parent, local);
+    const Frame newLocal = LocalFor(local, absolute, held);
+    const Frame landed = Compose(parent, FromAngles(Angles(newLocal), newLocal.origin));
+    expectRoughly(landed.origin, held.origin, 0.001f, "the new local origin lands the entity on the hand");
+    expectRoughly(landed.forward, held.forward, 0.001f, "the new local angles turn it as wanted");
+    expectRoughly(landed.up, held.up, 0.001f, "the new local angles keep its up");
+    const Frame round = Compose(Inverse(parent), parent);
+    expectRoughly(round.origin, Vector(0.0f, 0.0f, 0.0f), 0.001f, "inverse undoes a frame");
+    expectRoughly(round.forward, Vector(1.0f, 0.0f, 0.0f), 0.001f, "inverse undoes a turn");
+
+    expect(GameProfile::kThinkingWithTimeMachine.heldTablet == &kTimeMachine &&
+               !GameProfile::kPortal2.heldTablet && !GameProfile::kAliveAndKicking.heldTablet &&
+               !GameProfile::kPortalStoriesMel.heldTablet && !GameProfile::kPortalReloaded.heldTablet,
+           true, "only Thinking with Time Machine hands the player a tablet");
+}
+
+static void TestClientNetvars()
+{
+    using namespace ClientNetvars;
+    // DT_DynamicProp -> baseclass DT_BaseAnimating (m_nSequence, a float) -> baseclass DT_BaseEntity.
+    RecvProp entityProps[2]{};
+    entityProps[0].name = "m_flSimulationTime";
+    entityProps[0].type = 1;
+    entityProps[0].offset = 0x68;
+    entityProps[1].name = "m_nModelIndex";
+    entityProps[1].type = kInt;
+    entityProps[1].offset = 0x350;
+    RecvTable entity{entityProps, 2, nullptr, "DT_BaseEntity", true, true};
+    RecvProp animatingProps[3]{};
+    animatingProps[0].name = "baseclass";
+    animatingProps[0].type = kDataTable;
+    animatingProps[0].dataTable = &entity;
+    animatingProps[1].name = "m_flPlaybackRate";
+    animatingProps[1].type = 1;
+    animatingProps[1].offset = 0xCF0;
+    animatingProps[2].name = "m_nSequence";
+    animatingProps[2].type = kInt;
+    animatingProps[2].offset = 0xCF4;
+    RecvTable animating{animatingProps, 3, nullptr, "DT_BaseAnimating", true, true};
+    RecvProp dynamicProps[1]{};
+    dynamicProps[0].name = "baseclass";
+    dynamicProps[0].type = kDataTable;
+    dynamicProps[0].dataTable = &animating;
+    RecvTable dynamic{dynamicProps, 1, nullptr, "DT_DynamicProp", true, true};
+    RecvTable world{nullptr, 0, nullptr, "DT_World", true, true};
+    ClientClass dynamicClass{nullptr, nullptr, "CDynamicProp", &dynamic, nullptr, 2};
+    ClientClass worldClass{nullptr, nullptr, "CWorld", &world, &dynamicClass, 1};
+
+    expectInt(IntOffset(&worldClass, "DT_BaseAnimating", "m_nSequence"), 0xCF4,
+              "m_nSequence is read from a nested table of a later class");
+    expectInt(IntOffset(&worldClass, "DT_BaseEntity", "m_nModelIndex"), 0x350,
+              "m_nModelIndex is read two tables down");
+    expectInt(IntOffset(&worldClass, "DT_BaseAnimating", "m_flPlaybackRate"), -1, "a float prop is not an int field");
+    expectInt(IntOffset(&worldClass, "DT_BaseAnimating", "m_nSkin"), -1, "a missing prop has no offset");
+    expectInt(IntOffset(&worldClass, "DT_BaseFlex", "m_nSequence"), -1, "a missing table has no offset");
+    expectInt(IntOffset(nullptr, "DT_BaseAnimating", "m_nSequence"), -1, "no class list, no offset");
+    animatingProps[2].offset = 0x40000;
+    expectInt(IntOffset(&worldClass, "DT_BaseAnimating", "m_nSequence"), -1, "an implausible offset is refused");
+    dynamicClass.table = &world;
+    expectInt(IntOffset(&worldClass, "DT_BaseEntity", "m_nModelIndex"), -1, "unreachable tables are not found");
 }
 
 static void TestStereoRandomReplay()
@@ -881,6 +991,8 @@ static void TestGunAnchor()
 
 int main()
 {
+    TestTimeTablet();
+    TestClientNetvars();
     TestGunAnchor();
     TestVrOptions();
     TestPortalDiagnostics();

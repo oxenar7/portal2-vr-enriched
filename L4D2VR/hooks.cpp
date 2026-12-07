@@ -1164,6 +1164,7 @@ void __fastcall Hooks::dRenderView(void *ecx, void *edx, CViewSetup &setup, CVie
 	m_VR->UpdatePhysicalCrouchCamera();
 	m_VR->UpdateRoomscaleRenderAnchor(position);
 	m_VR->UpdateRenderAim();
+	m_VR->PlaceTimeTablet();
 
 	Vector hmdAngle = m_VR->GetViewAngle();
 	QAngle inGameAngle(hmdAngle.x, hmdAngle.y, hmdAngle.z);

@@ -7,7 +7,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
-from tools import test_launcher_core as core
+from tools import games, test_launcher_core as core
 from tests.test_test_launcher import fixture_install
 
 REPO = Path(__file__).resolve().parent.parent
@@ -56,6 +56,21 @@ class SettingsTests(unittest.TestCase):
                               "HUDVerticalOffsetMeters": .1, "ViewmodelPosCustomOffsetX": 0,
                               "ViewmodelPosCustomOffsetY": 0, "ViewmodelPosCustomOffsetZ": 0}.items():
                 self.assertEqual(float(result[key]), want, key)
+
+    def test_reloaded_always_gets_anti_aliasing_off(self):
+        with TemporaryDirectory() as temporary:
+            repo, game, _ = complete_fixture(Path(temporary))
+            values = {**self.settings.recommended_settings(), "AntiAliasing": "4"}
+            planned = core.plan_install(repo, game, "baseline", config_values=values)
+            self.assertEqual(config_values(planned[game / "VR/config.txt"].decode("utf-8"))["AntiAliasing"], "4")
+            (game / games.PORTAL_RELOADED.game_folder).mkdir()
+            (game / games.PORTAL_RELOADED.game_folder / "gameinfo.txt").write_text("x", encoding="utf-8")
+            planned = core.plan_install(repo, game, "baseline", config_values=values)
+            self.assertEqual(config_values(planned[game / "VR/config.txt"].decode("utf-8"))["AntiAliasing"], "0")
+        item = self.settings.BY_KEY["AntiAliasing"]
+        self.assertTrue(self.settings.visible(item, values, False, games.PORTAL2.key))
+        self.assertFalse(self.settings.visible(item, values, False, games.PORTAL_RELOADED.key))
+        self.assertIn(games.PORTAL_RELOADED.key, self.settings.GAME_FIXED_NOTES)
 
     def test_shipped_config_never_runs_an_ab_test(self):
         # An A/B test alternates the rendering every 30 seconds: for measuring only.

@@ -248,9 +248,24 @@ def retire_ingame_settings(game: Path, imported: dict[str, str]) -> bool:
     return True
 
 
+# Values a game always gets, whatever its page holds; its page hides these settings and shows the note.
+# Portal Reloaded with multisampling (AntiAliasing 2x and up) shows a black image in both eyes; the
+# cause is not known yet, and with it off the game runs normally.
+GAME_FIXED = {"reloaded": {"AntiAliasing": "0"}}
+GAME_FIXED_NOTES = {"reloaded": "Anti-aliasing stays off in Portal Reloaded: with it on, the headset "
+                                "can show a black image."}
+
+
+def for_game(values: dict[str, str], game: str) -> dict[str, str]:
+    """The values written to a game's config: its page's values with the game's fixed ones."""
+    return {**values, **GAME_FIXED.get(game, {})}
+
+
 def visible(item: Setting, values: dict[str, str], advanced: bool, game: str | None = None) -> bool:
     """Whether the launcher shows a setting on a game's page while the others hold these values."""
     if item.fixed is not None or (item.advanced and not advanced):
+        return False
+    if game is not None and item.key in GAME_FIXED.get(game, {}):
         return False
     if item.games and game is not None and game not in item.games:
         return False

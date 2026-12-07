@@ -340,6 +340,10 @@ def plan_install(repo: Path, game: Path, profile: str, *,
         config_values = validate_settings(config_values)
     if not (game / "portal2.exe").is_file() or not (game / "bin").is_dir():
         raise FileNotFoundError(f"Not a Portal 2 or Alive & Kicking installation: {game}")
+    detected = games.detect(game)
+    if config_values is not None:
+        from .launcher_settings import for_game
+        config_values = for_game(config_values, detected.key)
     planned: dict[Path, bytes] = {}
     for source_relative, target_relative in SOURCE_TO_TARGET:
         source = repo / source_relative
@@ -351,7 +355,7 @@ def plan_install(repo: Path, game: Path, profile: str, *,
             payload = (render_config(template, profile) if config_values is None else
                        apply_config_values(template, config_values)).encode("utf-8")
         elif target_relative == "VR/manifest.vrmanifest":
-            payload = manifest_for_game(payload, games.detect(game))
+            payload = manifest_for_game(payload, detected)
         planned[_safe_target(game, target_relative)] = payload
     return planned
 

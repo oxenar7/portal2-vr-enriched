@@ -34,10 +34,11 @@ PORTAL_RELOADED = Game("reloaded", "Portal Reloaded", "1255980", "Portal Reloade
 THINKING_WITH_TIME_MACHINE = Game("twtm", "Thinking with Time Machine", "286080", "Thinking with Time Machine",
                                   "TWTM", ("portal2.exe",),
                                   "A free fan-made campaign where you record yourself and replay it.")
-# Reloaded and Time Machine are ported and listed for their first headset test (branch
-# dev/test-new-games). Move them back to UPCOMING if they are not ready for a release.
-GAMES = (PORTAL2, ALIVE_AND_KICKING, PORTAL_STORIES_MEL, PORTAL_RELOADED, THINKING_WITH_TIME_MACHINE)
-UPCOMING = ()
+# Reloaded was played in VR and is released. Time Machine is ported but needs more VR work (its
+# tablet on the off hand), so the Games page leaves it out for now. The launcher still recognises
+# its folder, and one chosen by hand keeps its card.
+GAMES = (PORTAL2, ALIVE_AND_KICKING, PORTAL_STORIES_MEL, PORTAL_RELOADED)
+UPCOMING = (THINKING_WITH_TIME_MACHINE,)
 KNOWN = GAMES + UPCOMING
 PROCESS_NAMES = tuple(dict.fromkeys(name for game in KNOWN for name in game.processes))
 

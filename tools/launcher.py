@@ -973,8 +973,9 @@ class Launcher:
         advanced = self.advanced_var.get() == "1"
         pad, top, group = px(16), None, None
         right, text_right = width - pad, width - pad - min(px(190), width // 3) - px(20)
+        note = settings.GAME_FIXED_NOTES.get(self.selected.key)
         y = self._text(c, px(2), 0, width, f"These settings are for {self.selected.name} only; each game keeps "
-                       "its own.", "help", MUTED) + px(12)
+                       "its own." + (f" {note}" if note else ""), "help", MUTED) + px(12)
         for item, control in page.rows:
             if not settings.visible(item, values, advanced, self.selected.key):
                 control.hide()

@@ -1502,16 +1502,16 @@ class Launcher:
             self.taken.pop(game.key, None)
             self._write(*self._snapshot())
         self.ingame[game.key] = {}
-        self.gun_note = self._sync_full_gun(folder, game, snapshot[1]["values"][game.key])
+        self.gun_note = self._sync_full_gun(folder, game)
         self._refresh_install()
         self._changed()
 
     @staticmethod
-    def _sync_full_gun(folder, game, values):
-        """The full gun is a convenience: when it cannot be built the game still starts, with its
-        own gun, and the status line says why."""
+    def _sync_full_gun(folder, game):
+        """Every game whose gun the launcher knows gets the full gun. When it cannot be built the
+        game still starts, with its own gun, and the status line says why."""
         try:
-            return full_gun_install.sync(folder, game, values.get("FullGunModel") == "true")
+            return full_gun_install.sync(folder, game, True)
         except (OSError, ValueError, RuntimeError) as error:
             return f"The full 3D portal gun was not installed: {error}"
 

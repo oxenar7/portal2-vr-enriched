@@ -72,6 +72,13 @@ class SettingsTests(unittest.TestCase):
         self.assertFalse(self.settings.visible(item, values, False, games.PORTAL_RELOADED.key))
         self.assertIn(games.PORTAL_RELOADED.key, self.settings.GAME_FIXED_NOTES)
 
+    def test_full_gun_is_always_on(self):
+        item = self.settings.BY_KEY["FullGunModel"]
+        values = {**self.settings.recommended_settings(), "FullGunModel": "false"}
+        self.assertEqual(self.settings.user_values(values)["FullGunModel"], "true")
+        for game in games.KNOWN:
+            self.assertFalse(self.settings.visible(item, values, True, game.key), game.key)
+
     def test_shipped_config_never_runs_an_ab_test(self):
         # An A/B test alternates the rendering every 30 seconds: for measuring only.
         values = config_values(TEMPLATE)

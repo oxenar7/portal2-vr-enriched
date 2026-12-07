@@ -29,8 +29,6 @@ class Setting:
     # Retired: the launcher no longer offers it and always writes this value, or the value of
     # the setting named here.
     fixed: str | None = None
-    # Shown only on these games' pages (games.py keys); empty: every game.
-    games: tuple[str, ...] = ()
 
 
 _SNAP = ("SnapTurning", ("true",))
@@ -127,10 +125,6 @@ SETTINGS = (
             help="Smooths jagged edges; higher values cost performance.", labels=("Off", "2x", "4x", "8x")),
     Setting("RenderWindow", "Show the game on the monitor", "Graphics", "0", ("0", "1"),
             help="Draws an extra view for the desktop window. Costs performance."),
-    Setting("FullGunModel", "Full 3D portal gun", "Graphics", "true", ("false", "true"),
-            help="Closes the open underside of the portal gun, which the flat-screen game never shows. "
-                 "Built from the game's own models when you press Play.",
-            games=("portal2", "aak", "reloaded", "twtm")),
 
     Setting("ViewmodelPosCustomOffsetX", "Gun offset X", "Gun position", "0", bounds=(-100, 100),
             help=_GUN_HELP, advanced=True),
@@ -179,6 +173,9 @@ SETTINGS = (
             fixed="0.35"),
     Setting("PortalShotHapticDurationSeconds", "Portal shot vibration duration", "Retired", "0.05",
             bounds=(.01, .15), fixed="0.05"),
+    # Every game whose gun the launcher knows gets the full 3D gun (full_gun_install.py); there is
+    # nothing to choose.
+    Setting("FullGunModel", "Full 3D portal gun", "Retired", "true", ("false", "true"), fixed="true"),
 )
 BY_KEY = {item.key: item for item in SETTINGS}
 # Choices the launcher no longer offers, and what replaces them.
@@ -252,8 +249,8 @@ def retire_ingame_settings(game: Path, imported: dict[str, str]) -> bool:
 # Portal Reloaded with multisampling (AntiAliasing 2x and up) shows a black image in both eyes; the
 # cause is not known yet, and with it off the game runs normally.
 GAME_FIXED = {"reloaded": {"AntiAliasing": "0"}}
-GAME_FIXED_NOTES = {"reloaded": "Anti-aliasing stays off in Portal Reloaded: with it on, the headset "
-                                "can show a black image."}
+GAME_FIXED_NOTES = {"reloaded": "Anti-aliasing is always off in Portal Reloaded: with it on, the "
+                                "headset shows a black screen."}
 
 
 def for_game(values: dict[str, str], game: str) -> dict[str, str]:
@@ -266,8 +263,6 @@ def visible(item: Setting, values: dict[str, str], advanced: bool, game: str | N
     if item.fixed is not None or (item.advanced and not advanced):
         return False
     if game is not None and item.key in GAME_FIXED.get(game, {}):
-        return False
-    if item.games and game is not None and game not in item.games:
         return False
     return all(values.get(key) in allowed for key, allowed in item.when)
 

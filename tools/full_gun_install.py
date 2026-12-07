@@ -35,8 +35,8 @@ FOLDER = Path("VR") / "full_gun"
 VPK_NAME = "pak01_dir.vpk"
 MARKER = "portal2vr_full_gun.txt"
 MARKER_TEXT = ("This folder holds the full 3D portal gun of Portal 2 VR Enriched. The launcher built it from\n"
-               "this game's own models, and the mod loads it in place of the game's own gun. Turn off\n"
-               "\"Full 3D portal gun\" in the launcher, or use Restore original files, to remove it.\n")
+               "this game's own models, and the mod loads it in place of the game's own gun. Restore\n"
+               "original files, in the launcher, removes it.\n")
 ENTRY_STEM = full_gun.MODEL_DIR + "v_portalgun"
 
 

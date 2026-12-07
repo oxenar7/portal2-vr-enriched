@@ -278,6 +278,7 @@ public:
     void InitMuzzleSampling();
     void InitShadowDepthReuse();
     static void BeginShadowPair();
+    static void LogStereoRandom();
     static void FinishShadowPair();
     static bool CanAlignViewmodel();
 

@@ -18,6 +18,7 @@
 #include "portal_diagnostics.h"
 #include "module_datamap.h"
 #include "material_abi.h"
+#include "stereo_random.h"
 #include <Windows.h>
 #include <intrin.h>
 #include <algorithm>
@@ -643,6 +644,9 @@ void Hooks::Initialize()
     InitViewmodelAlignment();
     InitMuzzleSampling();
     InitShadowDepthReuse();
+    Logger::Write(StereoRandom::Install() ?
+        "Stereo random: the right eye reuses the left eye's random draws (material noise matches in both eyes)" :
+        "Stereo random unavailable; each eye draws its own material noise");
 	if (m_OptionalRollbackFailed) {
 		Logger::Write("Optional hook rollback failed; runtime publication stopped");
 		return;
@@ -790,6 +794,20 @@ void Hooks::InitShadowDepthReuse()
         mode == ShadowDepthReuse::Mode::On ? "Shadow maps: rendered once per stereo frame for both eyes" :
         mode == ShadowDepthReuse::Mode::AB ? "Shadow maps: A/B test, per eye in ab=0 windows, once per frame in ab=1" :
         "Shadow maps: rendered per eye (ShadowMapReuse=Off)");
+}
+
+// Once, after the first stretch of stereo frames: how many of the right eye's random draws
+// came back from the left eye, so the log shows the replay ran.
+void Hooks::LogStereoRandom()
+{
+    static unsigned frames = 0;
+    static bool logged = false;
+    if (logged || ++frames < 600) return;
+    logged = true;
+    const auto counts = StereoRandom::TakeCounts();
+    Logger::Write("Stereo random over " + std::to_string(frames) + " stereo frames: left eye drew " +
+                  std::to_string(counts.recorded) + ", right eye reused " + std::to_string(counts.replayed) +
+                  " and drew " + std::to_string(counts.fresh) + " of its own");
 }
 
 void Hooks::BeginShadowPair()
@@ -1209,7 +1227,9 @@ void __fastcall Hooks::dRenderView(void *ecx, void *edx, CViewSetup &setup, CVie
 	m_ActiveReticleScale = reticleScale;
 	BeginShadowPair();
 	auto eyeStart = std::chrono::steady_clock::now();
+	StereoRandom::BeginEye(StereoRandomReplay::Eye::Left);
 	hkRenderView.fOriginal(ecx, leftEyeView, hudViewSetup, nClearFlags, eyeDraw);
+	StereoRandom::EndEye();
 	m_VR->PerfRecord(PerfStats::Metric::RenderLeft, PerfStats::ElapsedMs(eyeStart));
 	m_ActiveAimEyeView = previousAimEyeView;
 	m_ActiveAimEye = previousAimEye;
@@ -1231,9 +1251,12 @@ void __fastcall Hooks::dRenderView(void *ecx, void *edx, CViewSetup &setup, CVie
 	m_ActiveAimEye = 2;
 	m_ActiveReticleScale = reticleScale;
 	eyeStart = std::chrono::steady_clock::now();
+	StereoRandom::BeginEye(StereoRandomReplay::Eye::Right);
 	hkRenderView.fOriginal(ecx, rightEyeView, hudViewSetup, nClearFlags, eyeDraw);
+	StereoRandom::EndEye();
 	m_VR->PerfRecord(PerfStats::Metric::RenderRight, PerfStats::ElapsedMs(eyeStart));
 	FinishShadowPair();
+	LogStereoRandom();
 	m_ActiveAimEyeView = previousAimEyeView;
 	m_ActiveAimEye = previousAimEye;
 	m_ActiveReticleScale = previousReticleScale;

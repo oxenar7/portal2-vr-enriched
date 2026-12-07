@@ -38,6 +38,7 @@
 #include "../L4D2VR/shadow_depth_reuse.h"
 #include "../L4D2VR/gun_anchor.h"
 #include "../L4D2VR/full_gun_mount.h"
+#include "../L4D2VR/stereo_random_replay.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -125,6 +126,49 @@ static void expectText(const std::string &actual, const std::string &expected, c
         std::cerr << caseName << " failed: \"" << actual << "\" != \"" << expected << "\"\n";
         ++failures;
     }
+}
+
+static void TestStereoRandomReplay()
+{
+    using Eye = StereoRandomReplay::Eye;
+    StereoRandomReplay replay;
+    float next = 0.0f;
+    auto fresh = [&] { return next += 1.0f; };
+    int streamA = 0, streamB = 0, siteOne = 0, siteTwo = 0;
+    const auto a1 = StereoRandomReplay::Caller(&streamA, &siteOne);
+    const auto a2 = StereoRandomReplay::Caller(&streamA, &siteTwo);
+    const auto b1 = StereoRandomReplay::Caller(&streamB, &siteOne);
+
+    expectNear(replay.Draw(a1, fresh), 1.0f, "outside an eye every draw is fresh");
+    replay.BeginEye(Eye::Left);
+    expectNear(replay.Draw(a1, fresh), 2.0f, "left eye draws fresh");
+    expectNear(replay.Draw(b1, fresh), 3.0f, "left eye, other stream");
+    expectNear(replay.Draw(a1, fresh), 4.0f, "left eye, same caller again");
+    expectNear(replay.Draw(a2, fresh), 5.0f, "left eye, same stream from another site");
+    replay.EndEye();
+    expectNear(replay.Draw(a1, fresh), 6.0f, "between the eyes draws stay fresh");
+    replay.BeginEye(Eye::Right);
+    expectNear(replay.Draw(b1, fresh), 3.0f, "right eye gets the other stream's left value despite the order");
+    expectNear(replay.Draw(a1, fresh), 2.0f, "right eye gets the caller's first left value");
+    expectNear(replay.Draw(a2, fresh), 5.0f, "right eye keeps callers apart by site");
+    expectNear(replay.Draw(a1, fresh), 4.0f, "right eye gets the caller's second left value");
+    expectNear(replay.Draw(a1, fresh), 7.0f, "a draw the left eye never made is fresh");
+    expectNear(replay.Draw(StereoRandomReplay::Caller(&siteTwo, &siteOne), fresh), 8.0f,
+               "an unknown caller is fresh");
+    replay.EndEye();
+    const auto counts = replay.TakeCounts();
+    expectInt(static_cast<int>(counts.recorded), 4, "left draws counted");
+    expectInt(static_cast<int>(counts.replayed), 4, "replayed draws counted");
+    expectInt(static_cast<int>(counts.fresh), 2, "fresh right draws counted");
+    expectInt(static_cast<int>(replay.TakeCounts().recorded), 0, "counts reset once taken");
+
+    replay.BeginEye(Eye::Left);
+    expectNear(replay.Draw(a1, fresh), 9.0f, "next frame's left eye draws fresh again");
+    replay.EndEye();
+    replay.BeginEye(Eye::Right);
+    expectNear(replay.Draw(a1, fresh), 9.0f, "next frame replays only that frame's left values");
+    expectNear(replay.Draw(b1, fresh), 10.0f, "a caller silent in this left eye is fresh");
+    replay.EndEye();
 }
 
 static void TestPerfStats()
@@ -842,6 +886,7 @@ int main()
     TestPortalDiagnostics();
     TestShadowDepthReuse();
     TestPerfStats();
+    TestStereoRandomReplay();
     MuzzleOrigin::Sample muzzle;
     expect(muzzle.Origin({200,50,60}, {0,90,0}, 1, 2, 1.0).has_value(), false,
            "missing muzzle sample cannot fall back to controller origin");

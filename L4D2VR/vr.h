@@ -205,6 +205,9 @@ public:
 	bool m_EyeHeightWasInvalid = false;
 	int m_EyeHeightPlayerIndex = -1;
 	C_BasePlayer* m_EyeHeightPlayerEntity = nullptr;
+	// Set when a new local player appears (a new map or a loaded save); ProcessInput then sends
+	// the game profile's enterCommands once.
+	std::atomic<bool> m_GameEnterCommandsPending{false};
 	float m_LastEyeHeightUnits = 0.0f;
 	PhysicalCrouch::State m_PhysicalCrouch;
 	std::chrono::steady_clock::time_point m_PhysicalCrouchLastUpdate{};

@@ -56,6 +56,9 @@ struct Profile {
     const char *extraButton = nullptr;
     const char *stickUp = "invprev";
     const char *stickDown = "invnext";
+    // Console commands sent once each time the player is in a map (a new map or a loaded save),
+    // for a game whose own map logic needs a change in VR.
+    const char *enterCommands = nullptr;
 };
 
 inline constexpr const char *kPortal2Chapters[] = {
@@ -157,13 +160,24 @@ inline constexpr Profile kPortalReloaded{"Portal Reloaded", "portalreloaded", "1
 // lets the script press use itself, +JP and +CROUCH wrap +jump and +duck. Its gamepad preset puts
 // the time machine on the d-pad: record, play and stop are StartR, StartP and Stop. Here record is
 // the off-hand trigger, play the left X button and stop the turn stick pushed down.
+// Every map also has a first-person Chell, @player_body (invisible, it carries the time machine
+// tablet and the points the script reads: where the player looks from, where a held cube is, where
+// cube droppers aim) and @player_body2 (the body you see), which a logic_auto parents to the player
+// 0.1 s after the map starts, keeping wherever they stand. Both are placed 15 units behind the
+// spawn point facing its way, but in VR the player's yaw is the headset's by then, so the body
+// was parented turned by that difference and stood in front of the player, and the held-cube
+// point turned with it. On entering a map the mod puts both back where every map places them
+// (local 15 back, 1 left, 6 up, not turned; one second of game time later, so after the
+// parenting) and hides them: the mod shows no body.
 inline constexpr Profile kThinkingWithTimeMachine{"Thinking with Time Machine", "TWTM", "286080", "TWTM_",
     nullptr, nullptr,
     static_cast<int>(std::size(kThinkingWithTimeMachineChapters)), kThinkingWithTimeMachineChapters, 0x8C, 0xF8,
     &GunModels::kPortal2, L"CHAPTER %d", {"+AT1", "-AT1"}, {"+AT2", "-AT2"},
     {"ent_fire @tm callscriptfunction StartR", nullptr}, {"+US", "-US"}, {"+JP", "-JP"},
     {"+CROUCH", "-CROUCH"}, "ent_fire @tm callscriptfunction StartP", "invprev",
-    "ent_fire @tm callscriptfunction Stop"};
+    "ent_fire @tm callscriptfunction Stop",
+    "ent_fire @player_body* setlocalorigin \"-15 1 6\" 1;ent_fire @player_body* setlocalangles \"0 0 0\" 1;"
+    "ent_fire @player_body* turnoff"};
 
 static_assert(std::size(kPortal2Chapters) <= kMaxChapters && std::size(kAliveAndKickingChapters) <= kMaxChapters &&
               std::size(kPortalStoriesMelChapters) <= kMaxChapters &&

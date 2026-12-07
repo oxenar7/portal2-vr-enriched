@@ -2498,6 +2498,10 @@ void VR::ProcessInput()
     }
 
     const GameProfile::Profile &game = GameProfile::Current();
+    if (m_GameEnterCommandsPending.exchange(false) && game.enterCommands) {
+        m_Game->ClientCmd_Unrestricted(game.enterCommands);
+        Logger::Write(std::string("Map entered: sent ") + game.enterCommands);
+    }
     ProcessHeldAction(primaryAttack, m_PrimaryAttackState, game.primary.press, game.primary.release);
     ProcessHeldAction(HandedAction(m_ActionSecondaryAttack, m_ActionSecondaryAttackLeftHanded),
                       m_SecondaryAttackState, game.secondary.press, game.secondary.release);
@@ -2943,6 +2947,7 @@ void VR::UpdateTracking()
     }
 
     if (playerIndex != m_EyeHeightPlayerIndex || localPlayer != m_EyeHeightPlayerEntity) {
+        m_GameEnterCommandsPending = true;
         ResetRoomscale(false, true);
         ResetPortalOrientation();
         m_PhysicalCrouch.Reset();

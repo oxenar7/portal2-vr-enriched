@@ -1,6 +1,7 @@
 """User-facing Portal 2 VR Enriched launcher; deployment uses the shared backup installer."""
 
 from pathlib import Path
+import base64
 import hashlib
 import os
 import subprocess
@@ -13,13 +14,13 @@ from tkinter import filedialog, font as tkfont, messagebox, ttk
 if not __package__:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
     from tools import games, launcher_art as art, launcher_settings as settings, test_launcher_core as core
-    from tools import full_gun_install, launcher_update as update
+    from tools import full_gun_install, game_logo, launcher_update as update
     from tools.test_launcher import game_is_running
     from tools.launcher_paths import application_root, prepare_frozen_process
     from tools.steam_paths import find_game, find_installation
 else:
     from . import games, launcher_art as art, launcher_settings as settings, test_launcher_core as core
-    from . import full_gun_install, launcher_update as update
+    from . import full_gun_install, game_logo, launcher_update as update
     from .test_launcher import game_is_running
     from .launcher_paths import application_root, prepare_frozen_process
     from .steam_paths import find_game, find_installation
@@ -109,22 +110,41 @@ def steam_logo(master, steam_exe: Path, app_id: str, width: int, height: int):
             image = tk.PhotoImage(master=master, file=str(path))
         except (OSError, tk.TclError):
             continue
-        # Some logos sit in a large transparent canvas; keep only the drawn part.
-        step, xs, ys = 4, [], []
-        for y in range(0, image.height(), step):
-            for x in range(0, image.width(), step):
-                if not image.transparency_get(x, y):
-                    xs.append(x)
-                    ys.append(y)
-        if not xs:
-            continue
-        x0, y0 = max(0, min(xs) - step), max(0, min(ys) - step)
-        x1, y1 = min(image.width(), max(xs) + step), min(image.height(), max(ys) + step)
-        factor = max(1, -(-(x1 - x0) // width), -(-(y1 - y0) // height))
-        small = tk.PhotoImage(master=master)
-        small.tk.call(small, "copy", image, "-from", x0, y0, x1, y1, "-subsample", factor, factor)
-        return small
+        small = fitted_logo(master, image, width, height)
+        if small:
+            return small
     return None
+
+
+def menu_logo(master, install_dir: Path, game, width: int, height: int):
+    """The logo of the game's own main menu, shrunk to fit; None without one we can read."""
+    data = game_logo.menu_logo_png(install_dir, game.game_folder)
+    if not data:
+        return None
+    try:
+        image = tk.PhotoImage(master=master, data=base64.b64encode(data).decode("ascii"))
+    except tk.TclError:
+        return None
+    return fitted_logo(master, image, width, height)
+
+
+def fitted_logo(master, image, width: int, height: int):
+    """The drawn part of a logo, shrunk to fit; None when it is all transparent."""
+    # Some logos sit in a large transparent canvas; keep only the drawn part.
+    step, xs, ys = 4, [], []
+    for y in range(0, image.height(), step):
+        for x in range(0, image.width(), step):
+            if not image.transparency_get(x, y):
+                xs.append(x)
+                ys.append(y)
+    if not xs:
+        return None
+    x0, y0 = max(0, min(xs) - step), max(0, min(ys) - step)
+    x1, y1 = min(image.width(), max(xs) + step), min(image.height(), max(ys) + step)
+    factor = max(1, -(-(x1 - x0) // width), -(-(y1 - y0) // height))
+    small = tk.PhotoImage(master=master)
+    small.tk.call(small, "copy", image, "-from", x0, y0, x1, y1, "-subsample", factor, factor)
+    return small
 
 
 class CanvasButton:
@@ -864,9 +884,14 @@ class Launcher:
         self.show_game(game)
 
     def _logo(self, game, width, height):
-        key = (game.key, width, height)
+        """Steam's library logo; for a game Steam has none for (Time Machine), its menu logo."""
+        folder = self.folders.get(game.key, "")
+        key = (game.key, folder, width, height)  # a folder found or located later gets its logo
         if key not in self.logos:
-            self.logos[key] = steam_logo(self.root, Path(self.steam_var.get().strip()), game.app_id, width, height)
+            logo = steam_logo(self.root, Path(self.steam_var.get().strip()), game.app_id, width, height)
+            if logo is None and self._holds(folder, game):
+                logo = menu_logo(self.root, Path(folder), game, width, height)
+            self.logos[key] = logo
         return self.logos[key]
 
     # ----- Setup page -----------------------------------------------------------------------

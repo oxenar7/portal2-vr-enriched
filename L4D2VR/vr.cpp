@@ -14,6 +14,7 @@
 #include "material_abi.h"
 #include "client_netvars.h"
 #include "time_tablet.h"
+#include "time_controls_card.h"
 #include "module_datamap.h"
 #include "sdk/ivdebugoverlay.h"
 #include <iostream>
@@ -1295,12 +1296,31 @@ std::optional<InstructorHints::Glyph> VR::HintGlyphForBinding(const char *bindin
     const auto now = std::chrono::steady_clock::now();
     if (cache.checked && now - cache.at < std::chrono::seconds(3))
         return cache.glyph;
-    vr::InputBindingInfo_t bindings[4]{};
+    std::string source;
+    vr::EVRInputError error = vr::VRInputError_None;
     uint32_t count = 0;
-    const auto error = m_Input->GetActionBindingInfo(handle, bindings, sizeof(bindings[0]),
+    const std::optional<InstructorHints::Glyph> glyph = GlyphForAction(handle, source, error, count);
+    if (!cache.checked || cache.glyph != glyph)
+        Logger::Write(std::string("Instructor hint: ") + binding + " -> " + source + " (error " +
+            std::to_string(error) + ", " + std::to_string(count) + " binding(s)); " +
+            (glyph ? std::string("VR icon ") + InstructorHints::GlyphName(*glyph) : std::string("native key icon")));
+    cache = {true, now, glyph};
+    return glyph;
+}
+
+// The icon of the first input bound to an action that has one (SteamVR's current bindings).
+std::optional<InstructorHints::Glyph> VR::GlyphForAction(vr::VRActionHandle_t handle, std::string &source,
+    vr::EVRInputError &error, uint32_t &count)
+{
+    source = "none";
+    count = 0;
+    error = vr::VRInputError_None;
+    if (!m_IsVREnabled || !m_Input || handle == vr::k_ulInvalidActionHandle)
+        return std::nullopt;
+    vr::InputBindingInfo_t bindings[4]{};
+    error = m_Input->GetActionBindingInfo(handle, bindings, sizeof(bindings[0]),
         static_cast<uint32_t>(std::size(bindings)), &count);
     std::optional<InstructorHints::Glyph> glyph;
-    std::string source = "none";
     if (error == vr::VRInputError_None) {
         for (uint32_t i = 0; i < count && i < std::size(bindings) && !glyph; ++i) {
             glyph = InstructorHints::GlyphForInput(bindings[i].rchDevicePathName, bindings[i].rchInputPathName,
@@ -1309,11 +1329,6 @@ std::optional<InstructorHints::Glyph> VR::HintGlyphForBinding(const char *bindin
                 bindings[i].rchModeName + "/" + bindings[i].rchSlotName;
         }
     }
-    if (!cache.checked || cache.glyph != glyph)
-        Logger::Write(std::string("Instructor hint: ") + binding + " -> " + source + " (error " +
-            std::to_string(error) + ", " + std::to_string(count) + " binding(s)); " +
-            (glyph ? std::string("VR icon ") + InstructorHints::GlyphName(*glyph) : std::string("native key icon")));
-    cache = {true, now, glyph};
     return glyph;
 }
 
@@ -4057,9 +4072,16 @@ void VR::UpdateTimeTablet()
         const ClientNetvars::ClientClass *classes = ClientNetvars::Classes(m_Game->m_BaseClientDll);
         m_TabletSequenceField = ClientNetvars::IntOffset(classes, "DT_BaseAnimating", "m_nSequence");
         m_TabletModelIndexField = ClientNetvars::IntOffset(classes, "DT_BaseEntity", "m_nModelIndex");
+        // The held tablet is parented to the player's body; training and the last map also have
+        // one standing on a pedestal (pedestal3), earlier in the entity list.
+        m_TabletMoveParentField = ClientNetvars::IntOffset(classes, "DT_BaseEntity", "moveparent");
+        // The game turns the tablet off (EF_NODRAW) until the time machine is picked up; its screen,
+        // digits and buttons stay on, out of a flat camera's view but not out of VR's.
+        m_TabletEffectsField = ClientNetvars::IntOffset(classes, "DT_BaseEntity", "m_fEffects");
         m_TabletLocalOriginField = LocalField(offsets->SetViewmodelLocalOrigin);
         m_TabletLocalAnglesField = LocalField(offsets->SetViewmodelLocalAngles);
         const bool ready = classes && m_TabletSequenceField > 0 && m_TabletModelIndexField > 0 &&
+            m_TabletMoveParentField > 0 && m_TabletEffectsField > 0 &&
             m_TabletLocalOriginField > 0 && m_TabletLocalAnglesField > 0 &&
             offsets->GetViewmodelAbsOrigin.address && offsets->GetViewmodelAbsAngles.address &&
             m_GunModelAbiReady && m_Game->m_MaterialSystem;
@@ -4069,6 +4091,8 @@ void VR::UpdateTimeTablet()
             "; client classes " + (classes ? "read" : "unavailable") +
             ", m_nSequence " + std::to_string(m_TabletSequenceField) +
             ", m_nModelIndex " + std::to_string(m_TabletModelIndexField) +
+            ", moveparent " + std::to_string(m_TabletMoveParentField) +
+            ", m_fEffects " + std::to_string(m_TabletEffectsField) +
             ", local origin " + std::to_string(m_TabletLocalOriginField) +
             ", local angles " + std::to_string(m_TabletLocalAnglesField));
         if (!ready)
@@ -4077,6 +4101,7 @@ void VR::UpdateTimeTablet()
     if (!m_Game->m_EngineClient->IsInGame()) {
         m_TabletEntity = m_TabletModelIndex = 0;
         m_TabletArmsHidden = false;
+        ShowTimeControls(false);
         return;
     }
     using namespace ModelInfoAbi;
@@ -4106,13 +4131,18 @@ void VR::UpdateTimeTablet()
         m_TabletArmsHidden = false;
     }
     const int size = (std::max)({m_TabletSequenceField + 4, m_TabletModelIndexField + 2,
-        m_TabletLocalOriginField + 12, m_TabletLocalAnglesField + 12});
+        m_TabletMoveParentField + 4, m_TabletEffectsField + 4, m_TabletLocalOriginField + 12,
+        m_TabletLocalAnglesField + 12});
+    // The tablet model with a parent (a valid EHANDLE in moveparent): the pedestal's has none.
     const auto drawsTablet = [&](int entityIndex) {
         const std::uint8_t *entity = entityIndex > 0 ? ClientEntityBytes(m_Game, entityIndex, size) : nullptr;
         std::int16_t modelIndex = 0;
-        if (entity)
+        std::uint32_t parent = 0xFFFFFFFFu;
+        if (entity) {
             std::memcpy(&modelIndex, entity + m_TabletModelIndexField, sizeof(modelIndex));
-        return entity && modelIndex == m_TabletModelIndex;
+            std::memcpy(&parent, entity + m_TabletMoveParentField, sizeof(parent));
+        }
+        return entity && modelIndex == m_TabletModelIndex && parent != 0xFFFFFFFFu && parent != 0;
     };
     if (!drawsTablet(m_TabletEntity)) {
         m_TabletEntity = 0;
@@ -4146,30 +4176,47 @@ void VR::UpdateTimeTablet()
 }
 
 // Every frame before the eyes draw: the tablet's local origin and angles put its screen on the
-// off-hand controller, and its sequence is drawn as idle (time_tablet.h).
+// off-hand controller, and its sequence is drawn as idle (time_tablet.h). While the game has it
+// turned off, it goes out of the world with everything parented to it.
 void VR::PlaceTimeTablet()
+{
+    ShowTimeControls(HoldTimeTablet());
+}
+
+// Returns whether the controls card should show: the tablet is in the hand and looked at.
+bool VR::HoldTimeTablet()
 {
     const TimeTablet::Model *model = GameProfile::Current().heldTablet;
     if (!model || m_TabletAbi != 1 || !m_TabletEntity || !m_LeftControllerOutputValid ||
         !m_LeftControllerPose.valid)
-        return;
+        return false;
     // A map change renumbers models before the once-a-second check runs again.
     if (Portal2Vgui::CallSlot<int>(m_Game->m_ModelInfo, ModelInfoAbi::GetModelIndex.index, model->path) !=
             m_TabletModelIndex) {
         m_TabletEntity = 0;
-        return;
+        return false;
     }
     const int size = (std::max)({m_TabletSequenceField + 4, m_TabletModelIndexField + 2,
-        m_TabletLocalOriginField + 12, m_TabletLocalAnglesField + 12});
+        m_TabletMoveParentField + 4, m_TabletEffectsField + 4, m_TabletLocalOriginField + 12,
+        m_TabletLocalAnglesField + 12});
     std::uint8_t *entity = ClientEntityBytes(m_Game, m_TabletEntity, size);
     std::int16_t modelIndex = 0;
     if (entity)
         std::memcpy(&modelIndex, entity + m_TabletModelIndexField, sizeof(modelIndex));
     if (!entity || modelIndex != m_TabletModelIndex) {
         m_TabletEntity = 0;
-        return;
+        return false;
     }
     std::memcpy(entity + m_TabletSequenceField, &model->idleSequence, sizeof(model->idleSequence));
+    std::uint32_t effects = 0;
+    std::memcpy(&effects, entity + m_TabletEffectsField, sizeof(effects));
+    constexpr std::uint32_t kNoDraw = 0x20; // EF_NODRAW
+    const bool hidden = (effects & kNoDraw) != 0;
+    if (static_cast<int>(hidden) != m_TabletHidden) {
+        m_TabletHidden = hidden;
+        Logger::Write(hidden ? "Time machine tablet: turned off by the game; it and its screen go out of view" :
+            "Time machine tablet: turned on by the game; in the off hand");
+    }
 
     const Vector hand = TrackingSpace::ControllerWorldOrigin(m_SetupOrigin, m_LeftControllerPosRel,
         GetHmdViewOffset(), m_6DOF);
@@ -4178,8 +4225,13 @@ void VR::PlaceTimeTablet()
     const float turn = TimeTablet::kHoldPitchDegrees - m_Config.controllerPitchDegrees;
     const Vector forward = VectorRotate(m_LeftControllerForward, m_LeftControllerRight, turn);
     const Vector up = VectorRotate(m_LeftControllerUp, m_LeftControllerRight, turn);
-    const TimeTablet::Frame wanted = TimeTablet::HeldFrame(*model, hand, forward, m_LeftControllerRight, up,
+    TimeTablet::Frame wanted = TimeTablet::HeldFrame(*model, hand, forward, m_LeftControllerRight, up,
         m_LeftHanded);
+    const Vector screen = TimeTablet::ToWorld(wanted,
+        {model->screenCentre[0], model->screenCentre[1], model->screenCentre[2]});
+    // Off: below the bottom of the world (maps stay within +-16384), where no view reaches it.
+    if (hidden)
+        wanted.origin.z = -15800.0f;
 
     const auto *offsets = m_Game->m_Offsets;
     const auto absOrigin = reinterpret_cast<tGetViewmodelAbsOrigin>(offsets->GetViewmodelAbsOrigin.address);
@@ -4204,6 +4256,94 @@ void VR::PlaceTimeTablet()
             " (wanted " + Text(wanted.origin) + ", off by " + std::to_string(std::sqrt(DotProduct(miss, miss))) +
             "), was " + Text(originNow));
     }
+    if (hidden) {
+        m_TabletLookedAt = false;
+        return false;
+    }
+    // Looked at: the screen within 25 degrees of the gaze (35 to let go), facing the eyes.
+    const Vector eye = GetViewOrigin(m_SetupOrigin);
+    const Vector toScreen = TimeTablet::Unit(screen - eye);
+    const float gaze = DotProduct(toScreen, TimeTablet::Unit(m_HmdForward));
+    const float facing = -DotProduct(toScreen, TimeTablet::Rotate(wanted,
+        TimeTablet::Unit({model->screenNormal[0], model->screenNormal[1], model->screenNormal[2]})));
+    const float cone = std::cos((m_TabletLookedAt ? 35.0f : 25.0f) * 3.14159265f / 180.0f);
+    m_TabletLookedAt = gaze > cone && facing > 0.2f;
+    return m_TabletLookedAt;
+}
+
+// The controls card beside the tablet (time_controls_card.h): one SteamVR overlay, fixed to the
+// off-hand controller, painted again only when the inputs it shows change.
+void VR::ShowTimeControls(bool wanted)
+{
+    if (!m_Overlay || !m_System || m_TabletCardFailed)
+        return;
+    if (!wanted || !m_IsVREnabled) {
+        if (m_TabletCardShown)
+            m_Overlay->HideOverlay(m_TabletCardHandle);
+        m_TabletCardShown = false;
+        return;
+    }
+    if (m_TabletCardShown)
+        return;
+    const TimeTablet::Model *model = GameProfile::Current().heldTablet;
+    const vr::TrackedDeviceIndex_t device = m_System->GetTrackedDeviceIndexForControllerRole(
+        m_LeftHanded ? vr::TrackedControllerRole_RightHand : vr::TrackedControllerRole_LeftHand);
+    if (!model || device == vr::k_unTrackedDeviceIndexInvalid || device >= vr::k_unMaxTrackedDeviceCount)
+        return;
+    if (m_TabletCardHandle == vr::k_ulOverlayHandleInvalid) {
+        const auto error = m_Overlay->CreateOverlay("Portal2VR.TimeMachineControls", "Time machine controls",
+            &m_TabletCardHandle);
+        if (error != vr::VROverlayError_None) {
+            m_TabletCardFailed = true;
+            m_TabletCardHandle = vr::k_ulOverlayHandleInvalid;
+            Logger::Write("Time machine controls card: no overlay (error " + std::to_string(error) + ")");
+            return;
+        }
+        m_Overlay->SetOverlayWidthInMeters(m_TabletCardHandle, TimeControlsCard::kWidthMeters);
+    }
+
+    // The inputs Time Machine's toggles are on (game_profile.h): the off-hand trigger records and
+    // stops, the Gesture button (left X) plays the recording and stops it.
+    const vr::VRActionHandle_t actions[TimeControlsCard::kRows] = {
+        HandedAction(m_ActionReload, m_ActionReloadLeftHanded), m_ActionGesture};
+    TimeControlsCard::Row rows[TimeControlsCard::kRows] = {{std::nullopt, L"Record / Stop", {L"R", L"Q"}},
+        {std::nullopt, L"Play / Stop", {L"F", L"Q"}}};
+    int glyphs = 0;
+    std::string sources;
+    for (int i = 0; i < TimeControlsCard::kRows; ++i) {
+        std::string source;
+        vr::EVRInputError error = vr::VRInputError_None;
+        uint32_t count = 0;
+        rows[i].glyph = GlyphForAction(actions[i], source, error, count);
+        glyphs = glyphs * 64 + (rows[i].glyph ? static_cast<int>(*rows[i].glyph) + 1 : 0);
+        sources += std::string(i ? ", " : "") + source;
+    }
+    if (glyphs != m_TabletCardGlyphs) {
+        VrMenuPaint::Canvas canvas(TimeControlsCard::kWidth, TimeControlsCard::kHeight);
+        VrMenuPaint::Text text(TimeControlsCard::kWidth, 96);
+        TimeControlsCard::Paint(canvas, text, rows);
+        m_TabletCardPixels = TimeControlsCard::RgbaBytes(canvas);
+        const auto error = m_Overlay->SetOverlayRaw(m_TabletCardHandle, m_TabletCardPixels.data(),
+            TimeControlsCard::kWidth, TimeControlsCard::kHeight, 4);
+        m_TabletCardGlyphs = glyphs;
+        Logger::Write("Time machine controls card: record and play toggles on " + sources + " (error " +
+            std::to_string(error) + ")");
+    }
+
+    const float height = TimeControlsCard::kWidthMeters * TimeControlsCard::kHeight / TimeControlsCard::kWidth;
+    // The controller's own axes in OpenVR: forward -z, right x, up y; the hold is in Source units.
+    const TimeTablet::CardPlacement card = TimeTablet::ControlsCard(*model, {0.0f, 0.0f, -1.0f},
+        {1.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f}, m_LeftHanded, height * m_VRScale);
+    vr::HmdMatrix34_t transform{};
+    const Vector *axes[3] = {&card.x, &card.y, &card.z};
+    for (int row = 0; row < 3; ++row) {
+        for (int column = 0; column < 3; ++column)
+            transform.m[row][column] = (&axes[column]->x)[row];
+        transform.m[row][3] = (&card.centre.x)[row] / m_VRScale;
+    }
+    m_Overlay->SetOverlayTransformTrackedDeviceRelative(m_TabletCardHandle, device, &transform);
+    m_Overlay->ShowOverlay(m_TabletCardHandle);
+    m_TabletCardShown = true;
 }
 
 bool VR::WriteMenuSettings(const VrSettings::Overrides &overrides)

@@ -30,6 +30,7 @@
 #include "gun_anchor.h"
 #include <cstdint>
 #include <filesystem>
+#include <optional>
 
 #define MAX_STR_LEN 256
 
@@ -249,6 +250,8 @@ public:
 	int m_TabletAbi = 0;
 	int m_TabletSequenceField = 0;
 	int m_TabletModelIndexField = 0;
+	int m_TabletMoveParentField = 0;
+	int m_TabletEffectsField = 0;
 	int m_TabletLocalOriginField = 0;
 	int m_TabletLocalAnglesField = 0;
 	int m_TabletEntity = 0;
@@ -256,6 +259,13 @@ public:
 	bool m_TabletModelLogged = false;
 	bool m_TabletArmsHidden = false;
 	std::uint64_t m_TabletPlaced = 0;
+	int m_TabletHidden = -1;           // last logged: 1 turned off by the game, 0 shown
+	bool m_TabletLookedAt = false;
+	vr::VROverlayHandle_t m_TabletCardHandle = vr::k_ulOverlayHandleInvalid;
+	bool m_TabletCardShown = false;
+	bool m_TabletCardFailed = false;
+	int m_TabletCardGlyphs = -1;
+	std::vector<std::uint8_t> m_TabletCardPixels;
     QAngle m_ViewmodelAngCustomOffset; // Custom (from config) viewmodel angle offset applied on top of hardcoded ones
 
 	float m_Ipd;																	
@@ -504,6 +514,8 @@ public:
 	bool PlaceExperimentalHUDOverlay();
 	// Instructor hints in the caption overlay (instructor_hints.h).
 	std::optional<InstructorHints::Glyph> HintGlyphForBinding(const char *binding);
+	std::optional<InstructorHints::Glyph> GlyphForAction(vr::VRActionHandle_t handle, std::string &source,
+		vr::EVRInputError &error, uint32_t &count);
 	struct HintProjection {
 		bool ready = false; // false: no overlay pose yet, keep Source's own projection
 		std::optional<InstructorHints::ScreenPoint> point; // nullopt: behind the player
@@ -576,6 +588,8 @@ public:
 	void UpdateTimeTablet();
 	// Puts the time machine tablet on the off hand; RenderView calls it before the eyes draw.
 	void PlaceTimeTablet();
+	bool HoldTimeTablet();
+	void ShowTimeControls(bool wanted);
 	float UpdatePhysicalCrouch(C_BasePlayer *player);
 	void UpdatePhysicalCrouchCamera();
 	bool ExperimentalPortalOrientation() const;

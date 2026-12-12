@@ -130,6 +130,34 @@ inline Frame HeldFrame(const Model &model, const Vector &hand, const Vector &for
     return frame;
 }
 
+// The controls card (vr.cpp shows it while the player looks at the tablet) lies on the screen's
+// plane past the top of the tablet's body, facing the same way. The body reaches kBodyTop units
+// above the screen centre (it is 8.66 long along the screen's top).
+inline constexpr float kBodyTop = 4.23f;
+inline constexpr float kCardGap = 0.6f;
+inline constexpr float kCardLift = 0.3f; // in front of the screen's plane
+
+struct CardPlacement {
+    Vector centre, x, y, z; // x right on the card, y its up, z out of its face
+};
+
+// The card in the space of the hand's own axes (forward, right, up as the controller reports them,
+// before any pitch), in Source units: the tablet's hold tilts them by kHoldPitchDegrees.
+inline CardPlacement ControlsCard(const Model &model, const Vector &forward, const Vector &right, const Vector &up,
+                                  bool rightHand, float cardHeight)
+{
+    const Vector tiltedForward = VectorRotate(forward, right, kHoldPitchDegrees);
+    const Vector tiltedUp = VectorRotate(up, right, kHoldPitchDegrees);
+    const Frame held = HeldFrame(model, {0.0f, 0.0f, 0.0f}, tiltedForward, right, tiltedUp, rightHand);
+    const Vector screen = ToWorld(held, {model.screenCentre[0], model.screenCentre[1], model.screenCentre[2]});
+    CardPlacement card;
+    card.y = tiltedForward;
+    card.z = tiltedUp;
+    card.x = CrossProduct(card.y, card.z);
+    card.centre = screen + card.y * (kBodyTop + kCardGap + cardHeight * 0.5f) + card.z * kCardLift;
+    return card;
+}
+
 // The local frame that puts an entity at `wanted`, given its local and absolute frames now: its
 // parent's frame is absolute * local^-1, so the new local is local * absolute^-1 * wanted.
 inline Frame LocalFor(const Frame &local, const Frame &absolute, const Frame &wanted)

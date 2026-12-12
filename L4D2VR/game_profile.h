@@ -161,8 +161,12 @@ inline constexpr Profile kPortalReloaded{"Portal Reloaded", "portalreloaded", "1
 // route shots, use, jump and crouch through aliases that also tell the time machine script
 // (entity @TM in every map), so a recording repeats them: +AT1/+AT2 tap +attack/+attack2, +US
 // lets the script press use itself, +JP and +CROUCH wrap +jump and +duck. Its gamepad preset puts
-// the time machine on the d-pad: record, play and stop are StartR, StartP and Stop. Here record is
-// the off-hand trigger, play the left X button and stop the turn stick pushed down.
+// the time machine on the d-pad: record, play and stop are StartR, StartP and Stop (keys R, F, Q).
+// Here, as a camera does, one button starts and stops each: the off-hand trigger records or stops
+// the recording, the left X button plays the recording or stops it. The script's own state decides
+// (recording is 1 while it records, play 1 to 3 while the copy replays it), so a recording that ran
+// out or a replay that ended never leaves the button out of step. Stop on its own is no longer
+// needed: StartR and StartP stop whatever runs first. The turn stick keeps Portal 2's default.
 // Every map also has a first-person Chell, @player_body (invisible, it carries the time machine
 // tablet and the points the script reads: where the player looks from, where a held cube is, where
 // cube droppers aim) and @player_body2 (the body you see), which a logic_auto parents to the player
@@ -173,13 +177,16 @@ inline constexpr Profile kPortalReloaded{"Portal Reloaded", "portalreloaded", "1
 // (local 15 back, 1 left, 6 up, not turned; one second of game time later, so after the
 // parenting) and hides them: the mod shows no body. The time machine tablet the body carries goes
 // in the off hand instead (time_tablet.h).
+inline constexpr const char *kTimeMachineRecordToggle =
+    "ent_fire @tm RunScriptCode \"if(recording){Stop()}else{StartR()}\"";
+inline constexpr const char *kTimeMachinePlayToggle =
+    "ent_fire @tm RunScriptCode \"if(play>0&&play<4){Stop()}else{StartP()}\"";
 inline constexpr Profile kThinkingWithTimeMachine{"Thinking with Time Machine", "TWTM", "286080", "TWTM_",
     nullptr, nullptr,
     static_cast<int>(std::size(kThinkingWithTimeMachineChapters)), kThinkingWithTimeMachineChapters, 0x8C, 0xF8,
     &GunModels::kPortal2, L"CHAPTER %d", {"+AT1", "-AT1"}, {"+AT2", "-AT2"},
-    {"ent_fire @tm callscriptfunction StartR", nullptr}, {"+US", "-US"}, {"+JP", "-JP"},
-    {"+CROUCH", "-CROUCH"}, "ent_fire @tm callscriptfunction StartP", "invprev",
-    "ent_fire @tm callscriptfunction Stop",
+    {kTimeMachineRecordToggle, nullptr}, {"+US", "-US"}, {"+JP", "-JP"},
+    {"+CROUCH", "-CROUCH"}, kTimeMachinePlayToggle, "invprev", "invnext",
     "ent_fire @player_body* setlocalorigin \"-15 1 6\" 1;ent_fire @player_body* setlocalangles \"0 0 0\" 1;"
     "ent_fire @player_body* turnoff",
     &TimeTablet::kTimeMachine};

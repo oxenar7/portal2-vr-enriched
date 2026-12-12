@@ -247,10 +247,13 @@ def retire_ingame_settings(game: Path, imported: dict[str, str]) -> bool:
 
 # Values a game always gets, whatever its page holds; its page hides these settings and shows the note.
 # Portal Reloaded with multisampling (AntiAliasing 2x and up) shows a black image in both eyes; the
-# cause is not known yet, and with it off the game runs normally.
-GAME_FIXED = {"reloaded": {"AntiAliasing": "0"}}
+# cause is not known yet, and with it off the game runs normally. Thinking with Time Machine has been
+# played only with it off and may do the same, so it stays off there too.
+GAME_FIXED = {"reloaded": {"AntiAliasing": "0"}, "twtm": {"AntiAliasing": "0"}}
 GAME_FIXED_NOTES = {"reloaded": "Anti-aliasing is always off in Portal Reloaded: with it on, the "
-                                "headset shows a black screen."}
+                                "headset shows a black screen.",
+                    "twtm": "Anti-aliasing is always off in Thinking with Time Machine, as in Portal "
+                            "Reloaded, where it turns the headset black."}
 
 
 def for_game(values: dict[str, str], game: str) -> dict[str, str]:

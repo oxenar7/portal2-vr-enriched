@@ -71,6 +71,10 @@ class SettingsTests(unittest.TestCase):
         self.assertTrue(self.settings.visible(item, values, False, games.PORTAL2.key))
         self.assertFalse(self.settings.visible(item, values, False, games.PORTAL_RELOADED.key))
         self.assertIn(games.PORTAL_RELOADED.key, self.settings.GAME_FIXED_NOTES)
+        twtm = games.THINKING_WITH_TIME_MACHINE.key
+        self.assertFalse(self.settings.visible(item, values, False, twtm))
+        self.assertEqual(self.settings.for_game(values, twtm)["AntiAliasing"], "0")
+        self.assertIn(twtm, self.settings.GAME_FIXED_NOTES)
 
     def test_full_gun_is_always_on(self):
         item = self.settings.BY_KEY["FullGunModel"]

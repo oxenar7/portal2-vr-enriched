@@ -97,6 +97,9 @@ bool Game::Initialize()
                       "\", turn stick up \"" + game.stickUp + "\", down \"" + game.stickDown + "\"");
 
     m_ClientEntityList = (IClientEntityList *)GetInterface("client.dll", "VClientEntityList003");
+    // Optional: only the time machine tablet reads the client class tables through it
+    // (VClient016 in Portal 2, Mel, Reloaded and Time Machine).
+    m_BaseClientDll = (IBaseClientDLL *)GetInterface("client.dll", "VClient016");
     m_EngineTrace = (IEngineTrace *)GetInterface("engine.dll", "EngineTraceClient004");
     m_EngineClient = (IEngineClient *)GetInterface("engine.dll", "VEngineClient015");
     m_DebugOverlay = (IVDebugOverlay *)GetInterface("engine.dll", "VDebugOverlay004");

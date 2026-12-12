@@ -186,6 +186,39 @@ static void TestTimeTablet()
     expectRoughly(round.origin, Vector(0.0f, 0.0f, 0.0f), 0.001f, "inverse undoes a frame");
     expectRoughly(round.forward, Vector(1.0f, 0.0f, 0.0f), 0.001f, "inverse undoes a turn");
 
+    // The controls card, in the controller's own OpenVR axes (forward -z, right x, up y).
+    const Vector cvrForward{0.0f, 0.0f, -1.0f}, cvrRight{1.0f, 0.0f, 0.0f}, cvrUp{0.0f, 1.0f, 0.0f};
+    const Vector tiltedForward = VectorRotate(cvrForward, cvrRight, kHoldPitchDegrees);
+    const Vector tiltedUp = VectorRotate(cvrUp, cvrRight, kHoldPitchDegrees);
+    for (const bool rightHand : {false, true}) {
+        const CardPlacement card = ControlsCard(model, cvrForward, cvrRight, cvrUp, rightHand, 4.0f);
+        const Frame tablet = HeldFrame(model, {0.0f, 0.0f, 0.0f}, tiltedForward, cvrRight, tiltedUp, rightHand);
+        const Vector screen = ToWorld(tablet, centre);
+        expectRoughly(card.z, Rotate(tablet, normal), 0.003f, "the card faces the way the screen does");
+        expectRoughly(card.y, Rotate(tablet, top), 0.003f, "the card's up is the screen's top");
+        expectRoughly(CrossProduct(card.x, card.y), card.z, 0.001f, "the card's axes are a rotation");
+        expect(std::fabs(DotProduct(card.centre - screen, card.y) - (kBodyTop + kCardGap + 2.0f)) < 0.001f, true,
+               "the card starts just past the top of the tablet's body");
+        expect(std::fabs(DotProduct(card.centre - screen, card.x)) < 0.001f, true,
+               "the card is centred over the screen");
+    }
+    // The hold turns the screen's top 30 degrees down from the controller's raw forward, as the gun's aim.
+    expect(tiltedForward.y < -0.4f && tiltedForward.z < -0.8f, true, "a -30 degree hold tilts the top downward");
+
+    // One button starts and stops each, by the script's own state; the turn stick stays Portal 2's.
+    const GameProfile::Profile &twtm = GameProfile::kThinkingWithTimeMachine;
+    expect(std::string_view(twtm.offHand.press) ==
+               "ent_fire @tm RunScriptCode \"if(recording){Stop()}else{StartR()}\"" && !twtm.offHand.release,
+           true, "the off-hand trigger starts and stops a recording");
+    expect(std::string_view(twtm.extraButton) ==
+               "ent_fire @tm RunScriptCode \"if(play>0&&play<4){Stop()}else{StartP()}\"",
+           true, "left X starts and stops the replay");
+    expect(std::string_view(twtm.stickDown) == "invnext" && std::string_view(twtm.stickUp) == "invprev", true,
+           "the turn stick keeps Portal 2's commands in Time Machine");
+    expect(std::string_view(twtm.offHand.press).find(';') == std::string_view::npos &&
+               std::string_view(twtm.extraButton).find(';') == std::string_view::npos,
+           true, "the toggles are one console command each");
+
     expect(GameProfile::kThinkingWithTimeMachine.heldTablet == &kTimeMachine &&
                !GameProfile::kPortal2.heldTablet && !GameProfile::kAliveAndKicking.heldTablet &&
                !GameProfile::kPortalStoriesMel.heldTablet && !GameProfile::kPortalReloaded.heldTablet,
@@ -2889,12 +2922,10 @@ int main()
                std::string(twtm.use.press) == "+US" && std::string(twtm.jump.press) == "+JP" &&
                std::string(twtm.crouch.press) == "+CROUCH" && std::string(twtm.crouch.release) == "-CROUCH",
            true, "Time Machine's buttons send its own aliases, so the time machine records them");
-    expect(std::string(twtm.offHand.press) == "ent_fire @tm callscriptfunction StartR" &&
+    expect(std::string(twtm.offHand.press).find("StartR") != std::string::npos &&
                twtm.offHand.release == nullptr &&
-               std::string(twtm.extraButton) == "ent_fire @tm callscriptfunction StartP" &&
-               std::string(twtm.stickDown) == "ent_fire @tm callscriptfunction Stop" &&
-               std::string(twtm.stickUp) == "invprev",
-           true, "record on the off-hand trigger, play on left X, stop with the turn stick down");
+               std::string(twtm.extraButton).find("StartP") != std::string::npos,
+           true, "record on the off-hand trigger, play on left X (each also stops; see TestTimeTablet)");
     {
         VrMenu::Texts texts;
         texts.Load(VrMenuData::Strings{}, reloaded);
